@@ -88,7 +88,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
   };
   /** What a raw failure of Bun or git in a missing folder reads like: never shown. */
   const RAW = /ENOENT|posix_spawn|no such file/i;
-  const PANE = '1-flow/1-flow.tree.json';
+  const PANE = '2-flow/1-flow.tree.json';
   const APP_SETTLES_MS = 1000;
   const runFiles = (own: string) => readdirSync(join(own, 'be-44', 'runs')).sort();
   const textOf = (own: string, path: string) => readFileSync(join(own, 'be-44', path), 'utf8');
@@ -103,7 +103,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     const folder = worktree(main, 'be-44');
     await newSession(own, 'be-44', { ...spec(folder), steps: RUN_STEPS });
     newWindow(own, 'be-44', 'flow');
-    const made = await splitWindow(own, 'be-44', 1, 'flow', 'tree', JSON.stringify(tree()));
+    const made = await splitWindow(own, 'be-44', 2, 'flow', 'tree', JSON.stringify(tree()));
     expect(made.run?.ok).toBe(true);
     const elsewhere = `${folder}-away`;
     return {
@@ -129,7 +129,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     return why;
   };
   const changes = (own: string, query = '') => askAlone(own, `/api/s/be-44/read/changes${query}`);
-  const drawnTree = (own: string) => askAlone(own, '/api/s/be-44/read/tree?pane=1.flow');
+  const drawnTree = (own: string) => askAlone(own, '/api/s/be-44/read/tree?pane=2.flow');
 
   it("decide, tree and the tree's render read another session's checkout of the project, say which, and leave it and session.json as they were", async () => {
     const x = await setup();
@@ -148,12 +148,12 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     const before = state();
     const said = `app: ${x.folder} is not there any more, so its code at ${x.sha.slice(0, 7)} was read in ${x.main} (session be-45)`;
 
-    const drawn = await splitWindow(x.own, 'be-44', 1, 'again', 'tree', JSON.stringify(tree()));
+    const drawn = await splitWindow(x.own, 'be-44', 2, 'again', 'tree', JSON.stringify(tree()));
     expect(drawn.run?.ok).toBe(true);
     expect(drawn.run?.steps.find((r) => r.name === 'validate')?.note).toBe(said);
 
     const at = { root: x.own, port: app.port };
-    expect(await askApp(at, '/api/s/be-44/read/tree?pane=1.flow')).toMatchObject({
+    expect(await askApp(at, '/api/s/be-44/read/tree?pane=2.flow')).toMatchObject({
       ok: true,
       elsewhere: [said],
       ascii: expect.stringContaining('src/a.ts:4') as string,
@@ -185,14 +185,14 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     const note = run.steps[0]?.note ?? '';
     expect(note).toMatch(said);
     expect(commandIn(note)).toBe(`tw repoint be-44 app '<path to a checkout>'`);
-    const drawn = await splitWindow(x.own, 'be-44', 1, 'flow', 'tree', JSON.stringify(tree()));
+    const drawn = await splitWindow(x.own, 'be-44', 2, 'flow', 'tree', JSON.stringify(tree()));
     expect(drawn.run).toMatchObject({ ok: false });
     expect(drawn.run?.steps.at(-1)).toMatchObject({ name: 'validate', note });
     expect(await refused(drawnTree(x.own))).toMatchObject({ exit: 1, message: note });
     expect(textOf(x.own, PANE)).toBe(pane);
     // The MR draft reads its trees the same way, and stops before it writes one.
     expect((await refused(mrDraft(x.own, 'be-44', 'app', {}))).message).toMatch(said);
-    expect(existsSync(join(x.own, 'be-44/2-ship'))).toBe(false);
+    expect(existsSync(join(x.own, 'be-44/3-ship'))).toBe(false);
     for (const f of runFiles(x.own)) expect(textOf(x.own, `runs/${f}`)).not.toMatch(RAW);
 
     x.back();

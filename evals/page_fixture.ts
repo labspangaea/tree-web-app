@@ -24,7 +24,8 @@
  * outside it, `..`), and uncommitted changes in the backend for window 9 (an edited file with two
  * hunks, a deleted file, a new file) on a branch one commit ahead of its upstream. An empty bare
  * repo, `.repos/store.git`, is there for ^B ?'s Store to set, and for the close prompt to
- * save `ui` to. Session `ui-b` is there to switch to. It was saved to a throwaway store, resumed
+ * save `ui` to. Session `ui-b` is there to switch to, its issue
+ * in window 0 as sessions had it before progress was window 0. It was saved to a throwaway store, resumed
  * from it and saved again (`tw save`, `tw resume --force`), so its chat has a ✓ resume card and a
  * ✓ save card, and a message the guard held whose record stayed out of the save (as after a resume
  * on another machine). Then lines and records the guard holds are planted in it and
@@ -320,6 +321,8 @@ const second = await newSession(
   glab,
 );
 if (!second.ok) throw new Error('session ui-b did not collect');
+// Numbered as before progress was window 0: its issue is 0, and its saves and resumes keep that.
+renameSync(join(root, 'ui-b', '1-issue'), join(root, 'ui-b', '0-issue'));
 /** Posts `event` to session `to` as the page posts it (`server` on this root, the page's token): its id. */
 async function pagePost(server: { url: string }, to: string, event: Record<string, string>) {
   const token = readFileSync(join(root, '.token'), 'utf8').trim();

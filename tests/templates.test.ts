@@ -217,7 +217,7 @@ describe('a session with a template', () => {
       'todo report: the text to send',
     ]);
     const dirs = readdirSync(join(root, 't-1')).filter((f) => /^\d+-/.test(f));
-    expect(dirs).toEqual(['0-issue']);
+    expect(dirs).toEqual(['1-issue']);
     expect(next()).toBe('next: go on with window issue, then tw progress t-1 1 done');
   });
 

@@ -62,18 +62,18 @@ it('answers to two questions of one tree at the same moment are both kept', asyn
   t.questions.push({ ...q, id: 'q2', text: 'And then?' });
   for (const n of t.nodes[0]?.children ?? []) n.ask = ['q1', 'q2'];
   for (let round = 0; round < 3; round++) {
-    const { run } = await splitWindow(root, 'answers', 1, 'flow', 'tree', JSON.stringify(t));
+    const { run } = await splitWindow(root, 'answers', 2, 'flow', 'tree', JSON.stringify(t));
     expect(run?.ok).toBe(true);
     const decided = await asking(root, (ask) =>
       Promise.all(
         ['q1', 'q2'].map((q) =>
-          ask('/api/s/answers/act', { do: 'decide', pane: '1.flow', q, option: 'a' }),
+          ask('/api/s/answers/act', { do: 'decide', pane: '2.flow', q, option: 'a' }),
         ),
       ),
     );
     expect(decided).toMatchObject([{ run: { ok: true } }, { run: { ok: true } }]);
     const now = JSON.parse(
-      readFileSync(join(root, 'answers/1-flow/1-flow.tree.json'), 'utf8'),
+      readFileSync(join(root, 'answers/2-flow/1-flow.tree.json'), 'utf8'),
     ) as ReturnType<typeof tree>;
     expect(now.questions.map((x) => x.answer !== undefined)).toEqual([true, true]);
   }
@@ -133,7 +133,7 @@ it('windows and panes made at the same moment get numbers of their own', async (
     const [i] = process.argv.slice(-1); const root = ${JSON.stringify(root)};
     while (Date.now() < Number(process.env.AT)) {}
     newWindow(root, 'numbers', 'w' + i);
-    await splitWindow(root, 'numbers', 0, 'p' + i, 'md', 'text');`;
+    await splitWindow(root, 'numbers', 1, 'p' + i, 'md', 'text');`;
   const at = String(Date.now() + 1200);
   const made = Array.from({ length: 8 }, (_, i) =>
     Bun.spawn([process.execPath, '--no-env-file', '-e', code, String(i)], {
@@ -148,7 +148,7 @@ it('windows and panes made at the same moment get numbers of their own', async (
   }
   const numbers = (dir: string, of: RegExp) =>
     readdirSync(join(root, 'numbers', dir)).flatMap((f) => of.exec(f)?.[1] ?? []);
-  for (const n of [numbers('.', /^(\d+)-w/), numbers('0-issue', /^(\d+)-p/)]) {
+  for (const n of [numbers('.', /^(\d+)-w/), numbers('1-issue', /^(\d+)-p/)]) {
     expect(n).toHaveLength(8);
     expect(new Set(n).size).toBe(8);
   }
@@ -170,8 +170,8 @@ it('screenshots listed at the same moment are all kept', async () => {
     screen: string;
   }[];
   expect(list.map((x) => x.screen).sort()).toEqual(['A', 'B', 'C']);
-  const [pane] = readdirSync(join(root, 'shots/1-screens'));
-  expect(readFileSync(join(root, 'shots/1-screens', pane ?? ''), 'utf8')).toMatch(/A[^]*B[^]*C/);
+  const [pane] = readdirSync(join(root, 'shots/2-screens'));
+  expect(readFileSync(join(root, 'shots/2-screens', pane ?? ''), 'utf8')).toMatch(/A[^]*B[^]*C/);
 });
 
 it('a step already running is refused (exit 3), and its log and record stay its own', async () => {

@@ -36,7 +36,7 @@ import {
   type StoreResumeOptions,
   type StoreSaveOptions,
 } from '../app/store';
-import { git, tempDirs, tree, write, STUB_SECRET } from './testkit';
+import { browser, git, tempDirs, tree, write, STUB_SECRET } from './testkit';
 import { heldLine, heldNameLine } from '../app/chatline';
 import { brief, forgetSession, loadSession, putAsset, treeAscii } from '../app/tw';
 import { ASSET_NAME } from '../shared/wire';
@@ -668,6 +668,22 @@ describe('restoreSnapshot', () => {
     expect(ask(APPROVED).assertion).toBeUndefined();
     expect(treeAscii(other, 'demo', '1-plan/1-flow.tree.json').ascii).toContain('❓1');
     expect(brief(other, 'demo')).toContain('demo · Guard Crew on /x');
+  });
+
+  it('keeps the numbers of a session whose issue is window 0', async () => {
+    const page = browser();
+    const srv = page.startServer({ root: other, port: 0 });
+    try {
+      const res = await page.fetch(`http://localhost:${String(srv.port)}/api/s/demo/windows`);
+      const windows = (await res.json()) as { id: string; n: number }[];
+      expect(windows.map((w) => `${String(w.n)} ${w.id}`).slice(0, 3)).toEqual([
+        '-1 progress',
+        '0 0-issue',
+        '1 1-plan',
+      ]);
+    } finally {
+      srv.stop();
+    }
   });
 
   it('refuses a local session changed after the save, unless forced', async () => {

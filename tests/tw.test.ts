@@ -316,7 +316,7 @@ const chatLines = (s: string) =>
     .split('\n')
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 
-const TREE_PANE = '2-flow/1-flow.tree.json';
+const TREE_PANE = '3-flow/1-flow.tree.json';
 
 describe('new-session (the collect chain)', () => {
   it('pins the repo, writes session.json and the issue pane with the non-system notes, oldest first', async () => {
@@ -329,7 +329,7 @@ describe('new-session (the collect chain)', () => {
         labels: ['bug', 'BE'],
         notes: 2,
         repos: [{ name: 'app', sha: head, on_remote: true }],
-        pane: '0-issue/1-issue.md',
+        pane: '1-issue/1-issue.md',
         // The title, the description and the two non-system notes.
         guard: { checked: 4, held: [] },
       },
@@ -350,7 +350,7 @@ describe('new-session (the collect chain)', () => {
       ],
       steps: STEPS,
     });
-    const md = readFileSync(join(root, 'demo/0-issue/1-issue.md'), 'utf8');
+    const md = readFileSync(join(root, 'demo/1-issue/1-issue.md'), 'utf8');
     expect(md.startsWith('# Guard Crew on /x\n')).toBe(true);
     expect(md.indexOf('first')).toBeLessThan(md.indexOf('second'));
     expect(md).not.toContain('set label');
@@ -465,36 +465,36 @@ describe('windows and panes', () => {
   it('new-window numbers after the last window, skips 9 and reuses a name', async () => {
     await newSession(root, 'wins', spec(), GLAB);
     const made = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((n) => newWindow(root, 'wins', n).id);
-    expect(made).toEqual(['1-a', '2-b', '3-c', '4-d', '5-e', '6-f', '7-g', '8-h']);
-    expect(newWindow(root, 'wins', 'i')).toEqual({ id: '10-i', n: 10 });
-    expect(newWindow(root, 'wins', 'c')).toEqual({ id: '3-c', n: 3 });
+    expect(made).toEqual(['2-a', '3-b', '4-c', '5-d', '6-e', '7-f', '8-g', '10-h']);
+    expect(newWindow(root, 'wins', 'i')).toEqual({ id: '11-i', n: 11 });
+    expect(newWindow(root, 'wins', 'c')).toEqual({ id: '4-c', n: 4 });
     const opened = chatLines('wins').filter((e) => e.kind === 'window');
-    expect(opened.map((e) => e.window)).toEqual([...made, '10-i']);
+    expect(opened.map((e) => e.window)).toEqual([...made, '11-i']);
     expect(opened.every((e) => e.from === 'claude')).toBe(true);
   });
 
   it('split-window writes .md and .log panes as given and replaces a pane of the same name in place', async () => {
-    expect(newWindow(root, 'demo', 'plan')).toEqual({ id: '1-plan', n: 1 });
-    const first = await splitWindow(root, 'demo', 1, 'notes', 'md', '# one\n');
-    expect(first.pane).toBe('1-plan/1-notes.md');
+    expect(newWindow(root, 'demo', 'plan')).toEqual({ id: '2-plan', n: 2 });
+    const first = await splitWindow(root, 'demo', 2, 'notes', 'md', '# one\n');
+    expect(first.pane).toBe('2-plan/1-notes.md');
     expect(first.guard).toMatch(/^\d{8}-\d{6}-[0-9a-f]{4}$/); // the guard run
-    expect((await splitWindow(root, 'demo', 1, 'build', 'log', 'x\n')).pane).toBe(
-      '1-plan/2-build.log',
+    expect((await splitWindow(root, 'demo', 2, 'build', 'log', 'x\n')).pane).toBe(
+      '2-plan/2-build.log',
     );
-    expect((await splitWindow(root, 'demo', 1, 'notes', 'md', '# two\n')).pane).toBe(
-      '1-plan/1-notes.md',
+    expect((await splitWindow(root, 'demo', 2, 'notes', 'md', '# two\n')).pane).toBe(
+      '2-plan/1-notes.md',
     );
-    expect(readFileSync(join(root, 'demo/1-plan/1-notes.md'), 'utf8')).toBe('# two\n');
-    expect((await splitWindow(root, 'demo', 1, 'notes', 'log', 'a log\n')).pane).toBe(
-      '1-plan/1-notes.log',
+    expect(readFileSync(join(root, 'demo/2-plan/1-notes.md'), 'utf8')).toBe('# two\n');
+    expect((await splitWindow(root, 'demo', 2, 'notes', 'log', 'a log\n')).pane).toBe(
+      '2-plan/1-notes.log',
     );
-    expect(existsSync(join(root, 'demo/1-plan/1-notes.md'))).toBe(false);
+    expect(existsSync(join(root, 'demo/2-plan/1-notes.md'))).toBe(false);
     await expect(splitWindow(root, 'demo', 5, 'x', 'md', '')).rejects.toThrow('no window 5');
   });
 
   it('a .tree.json pane runs the tree chain, and a ✗ run keeps the previous pane', async () => {
     newWindow(root, 'demo', 'flow');
-    const good = await splitWindow(root, 'demo', 2, 'flow', 'tree', JSON.stringify(tree()));
+    const good = await splitWindow(root, 'demo', 3, 'flow', 'tree', JSON.stringify(tree()));
     expect(good.pane).toBe(TREE_PANE);
     expect(good.run).toMatchObject({
       chain: 'tree',
@@ -522,13 +522,13 @@ describe('windows and panes', () => {
     const broken = tree();
     const at = broken.nodes[0]?.at;
     if (at) at.find = 'NOT THERE';
-    const bad = await splitWindow(root, 'demo', 2, 'flow', 'tree', JSON.stringify(broken));
+    const bad = await splitWindow(root, 'demo', 3, 'flow', 'tree', JSON.stringify(broken));
     expect(bad.run).toMatchObject({ ok: false, output: null });
     expect(bad.run?.steps.at(-1)).toMatchObject({ name: 'validate', ok: false });
     expect(bad.run?.steps.at(-1)?.note).toBe(
       `node route: find "NOT THERE" matches 0 lines in src/a.ts at ${head.slice(0, 7)}`,
     );
-    const notJson = await splitWindow(root, 'demo', 2, 'flow', 'tree', '{ nope');
+    const notJson = await splitWindow(root, 'demo', 3, 'flow', 'tree', '{ nope');
     expect(notJson.run?.steps).toMatchObject([{ name: 'parse', ok: false }]);
     expect(readFileSync(join(root, 'demo', TREE_PANE), 'utf8')).toBe(saved);
     expect(treeAscii(root, 'demo', TREE_PANE)).toMatchObject({ ok: true, problems: [] });
@@ -541,7 +541,7 @@ describe('windows and panes', () => {
       [JSON.stringify(broken), 'node route: find "NOT THERE" matches 0 lines'],
       ['{ nope', 'JSON'],
     ] as const)
-      await expect(splitWindow(root, 'demo', 2, 'never', 'tree', text)).rejects.toThrow(why);
+      await expect(splitWindow(root, 'demo', 3, 'never', 'tree', text)).rejects.toThrow(why);
     expect(files()).toEqual(before);
     expect(readFileSync(join(root, 'demo/chat.jsonl'), 'utf8')).toBe(lines);
   });
@@ -561,7 +561,7 @@ describe('windows and panes', () => {
 });
 
 describe('run (the run chain)', () => {
-  const log = join(root, 'demo/3-runs/1-fail.log');
+  const log = join(root, 'demo/4-runs/1-fail.log');
 
   it('streams the step into a log pane, pulls the failures out and has no summary until summarize', async () => {
     // `one` must be in the log while the step still sleeps before `two`.
@@ -585,7 +585,7 @@ describe('run (the run chain)', () => {
     const out = run.output as RunOutput;
     expect(out).toMatchObject({
       exit: 3,
-      pane: '3-runs/1-fail.log',
+      pane: '4-runs/1-fail.log',
       failures: [{ kind: 'ts', file: 'src/a.ts', line: 3, name: 'TS2322: bad' }],
       tail: ['red', 'one', 'two', 'src/a.ts(3,5): error TS2322: bad'],
     });
@@ -617,7 +617,7 @@ describe('run (the run chain)', () => {
       exit: 0,
       failures: [],
       tail: ['fine'],
-      pane: '3-runs/2-ok.log',
+      pane: '4-runs/2-ok.log',
     });
     await expect(runStep(root, 'demo', 'rm -rf /')).rejects.toThrow('unknown step');
   });
@@ -647,7 +647,7 @@ describe('the run lifecycle', () => {
       input: { step: 'slow' },
       state: 'running',
       pid: process.pid,
-      pane: '1-runs/1-slow.log',
+      pane: '2-runs/1-slow.log',
       steps: [],
       output: null,
     });
@@ -675,7 +675,7 @@ describe('the run lifecycle', () => {
 
   it('collect, tree and decide are saved as running too, and announced when done', async () => {
     const run = await newSession(root, 'life', spec(), GLAB);
-    expect(run).toMatchObject({ state: 'done', pane: '0-issue' });
+    expect(run).toMatchObject({ state: 'done', pane: '1-issue' });
     expect(chatLines('life').at(-1)).toMatchObject({ from: 'chain', kind: 'run', run: run.id });
   });
 
@@ -814,13 +814,13 @@ describe('what tw prints and sends', () => {
   });
 
   it('a pane takes its kind, and no other; read/tree gives the render', async () => {
-    expect(await act(root, 'cli', { do: 'window', name: 'plan' })).toEqual({ id: '1-plan', n: 1 });
+    expect(await act(root, 'cli', { do: 'window', name: 'plan' })).toEqual({ id: '2-plan', n: 2 });
     const pane = (name: string, kind: string, text: string) =>
-      act(root, 'cli', { do: 'pane', window: 1, name, kind, text });
-    expect(await pane('notes', 'md', '# hi\n')).toMatchObject({ pane: '1-plan/1-notes.md' });
+      act(root, 'cli', { do: 'pane', window: 2, name, kind, text });
+    expect(await pane('notes', 'md', '# hi\n')).toMatchObject({ pane: '2-plan/1-notes.md' });
     expect(await pane('flow', 'tree', JSON.stringify(tree()))).toMatchObject({ run: { ok: true } });
-    expect(await read(root, 'cli', 'tree?pane=1.flow')).toMatchObject({
-      ascii: treeAscii(root, 'cli', '1-plan/2-flow.tree.json').ascii,
+    expect(await read(root, 'cli', 'tree?pane=2.flow')).toMatchObject({
+      ascii: treeAscii(root, 'cli', '2-plan/2-flow.tree.json').ascii,
     });
     expect(await refusal(pane('notes', '', 'x'))).toMatchObject({ exit: 2 });
   });
@@ -879,13 +879,13 @@ describe('what tw prints and sends', () => {
 
       const first = here('brief');
       expect(first.startsWith('brief · Guard Crew on /x · profile work\n')).toBe(true);
-      expect(first).toContain('\n  ❓1 brief:1.flow: Block Crew? [★a Block | b Allow]\n');
+      expect(first).toContain('\n  ❓1 brief:2.flow: Block Crew? [★a Block | b Allow]\n');
       expect(first).toContain(`\n  approval ${ASK} (mr) "Open the MR into development", expires `);
       expect(first).toMatch(message('sent'));
       expect(first).toMatch(new RegExp(`\\n  ok ✓ .* \\(run ${ok.id}\\)\\n`));
       expect(first).toContain(`\n  fail ✗ typecheck 1 type error (run ${bad.id})\n`);
       expect(first).toContain(`\nneeds summary, newest first: fail ✗ (run ${bad.id})\n`);
-      expect(first).toContain('\n  app: draft (parts to write), 3-ship/1-mr-app.md\n');
+      expect(first).toContain('\n  app: draft (parts to write), 4-ship/1-mr-app.md\n');
       expect(first).toContain(`\n  ask ${ASK} pending until `);
       expect(nextOf(first)).toBe(`next: answer page message ${MSG}: tw send brief --re ${MSG}`);
 
@@ -1266,13 +1266,13 @@ describe('the server', () => {
 
   it('answers 400 to ids and paths outside the trust boundary, in the URL (encoded ../) or in a body field', async () => {
     expect((await api('/api/s/demo/w/%2e%2e%2f/1-issue.md')).status).toBe(400);
-    expect((await api('/api/s/demo/w/0-issue/..%2f..%2fsession.json')).status).toBe(400);
+    expect((await api('/api/s/demo/w/1-issue/..%2f..%2fsession.json')).status).toBe(400);
     expect((await api('/api/s/%2e%2e%2fdemo/windows')).status).toBe(400);
     expect((await api('/api/s/demo/runs/..%2f..%2fsession')).status).toBe(400);
     expect((await api('/api/s/demo/changes?repo=app&path=../secret')).status).toBe(400);
     const decision = { kind: 'decision', pane: '../../demo/session.json', q: 'q1', option: 'a' };
     expect((await post('demo', decision)).status).toBe(400);
-    const quote = { pane: '0-issue/../../x.md', node: 'route' };
+    const quote = { pane: '1-issue/../../x.md', node: 'route' };
     expect((await post('demo', { kind: 'text', text: 'hi', quote })).status).toBe(400);
   });
 
@@ -1309,10 +1309,10 @@ describe('the server', () => {
     }[];
     expect(windows.map((w) => w.id)).toEqual([
       'progress',
-      '0-issue',
-      '1-plan',
-      '2-flow',
-      '3-runs',
+      '1-issue',
+      '2-plan',
+      '3-flow',
+      '4-runs',
       '9-changes',
     ]);
     expect(windows[1]?.panes).toEqual([
@@ -1321,7 +1321,7 @@ describe('the server', () => {
         n: 1,
         name: 'issue',
         kind: 'md',
-        path: '0-issue/1-issue.md',
+        path: '1-issue/1-issue.md',
         mtime: expect.any(Number) as number,
         size: expect.any(Number) as number,
       },
@@ -1340,31 +1340,31 @@ describe('the server', () => {
     expect(view).toMatchObject({ kind: 'tree', path: TREE_PANE, problems: [] });
     expect(view.html).toContain(`href="${WEB}/-/blob/${head}/src/a.ts#L4"`);
 
-    const md = (await body('/api/s/demo/w/0-issue/1-issue.md')) as { html: string };
+    const md = (await body('/api/s/demo/w/1-issue/1-issue.md')) as { html: string };
     expect(md.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(md.html).not.toContain('<script');
     expect(md.html).not.toContain('javascript:');
     expect(md.html).toContain('<a href="#">click</a>');
     expect(md.html).toContain(`src="${WEB}/uploads/abc/shot.png"`);
 
-    const whole = (await body('/api/s/demo/w/3-runs/1-fail.log')) as { text: string; next: number };
-    expect(whole.text).toBe(readFileSync(join(root, 'demo/3-runs/1-fail.log'), 'utf8'));
+    const whole = (await body('/api/s/demo/w/4-runs/1-fail.log')) as { text: string; next: number };
+    expect(whole.text).toBe(readFileSync(join(root, 'demo/4-runs/1-fail.log'), 'utf8'));
     const from = Buffer.byteLength(`$ ${FAIL_CMD}\nred\n`);
-    expect(await body(`/api/s/demo/w/3-runs/1-fail.log?from=${String(from)}`)).toMatchObject({
+    expect(await body(`/api/s/demo/w/4-runs/1-fail.log?from=${String(from)}`)).toMatchObject({
       kind: 'log',
       from,
       next: whole.next,
       text: 'one\ntwo\nsrc/a.ts(3,5): error TS2322: bad\n',
     });
-    expect(await body('/api/s/demo/w/3-runs/1-fail.log?from=999999')).toMatchObject({
+    expect(await body('/api/s/demo/w/4-runs/1-fail.log?from=999999')).toMatchObject({
       from: 0,
       reset: true,
     });
-    expect((await api('/api/s/demo/w/3-runs/9-none.log')).status).toBe(404);
+    expect((await api('/api/s/demo/w/4-runs/9-none.log')).status).toBe(404);
   });
 
   it('names a log generation: a re-run writes a new file, and a read at the old gen starts over at 0', async () => {
-    const path = '/api/s/demo/w/3-runs/2-ok.log';
+    const path = '/api/s/demo/w/4-runs/2-ok.log';
     const first = (await body(path)) as { text: string; next: number; gen: string };
     expect(first).toMatchObject({ from: 0, text: '$ echo fine\nfine\n' });
     expect(first.gen).toMatch(/^[\w.:-]{1,64}$/);
@@ -1436,11 +1436,11 @@ describe('the server', () => {
       text: 'why?',
       quote,
     });
-    const log = readFileSync(join(root, 'demo/3-runs/1-fail.log'), 'utf8');
+    const log = readFileSync(join(root, 'demo/4-runs/1-fail.log'), 'utf8');
     expect((await post('demo', { kind: 'run', step: 'fail' })).status).toBe(200);
     expect(chatLines('demo').at(-1)).toMatchObject({ from: 'user', kind: 'run', step: 'fail' });
     await Bun.sleep(100);
-    expect(readFileSync(join(root, 'demo/3-runs/1-fail.log'), 'utf8')).toBe(log); // not run
+    expect(readFileSync(join(root, 'demo/4-runs/1-fail.log'), 'utf8')).toBe(log); // not run
     expect((await post('demo', { kind: 'run', step: 'rm -rf /' })).status).toBe(400);
     expect((await post('demo', { kind: 'nope' })).status).toBe(400);
     const chat = (await body('/api/s/demo/chat')) as { entries: unknown[]; next: number };
@@ -1482,7 +1482,7 @@ describe('the server', () => {
           ok: false,
           state: 'running',
           pid: dying.pid,
-          pane: '1-runs/1-slow.log',
+          pane: '2-runs/1-slow.log',
         }),
       );
       const get = async () =>
@@ -2058,6 +2058,8 @@ describe('kill: ^B x and ^B & on the page', () => {
     expect((await kill(`${plan}/1-a.md`, false)).status).toBe(401);
     for (const path of [
       '9-changes',
+      'progress',
+      '0-progress',
       `${plan}/3-gone.md`,
       `${plan}/..%2F..%2Fsession.json`,
       `..%2F${plan}`,
@@ -2865,7 +2867,7 @@ describe('the guard on every flow (stub judge and gitleaks)', () => {
         held: [{ part: 'note 2 (@u12)', held: 'Prompt Injection Guard: unsafe' }],
       },
     });
-    const md = readFileSync(join(root, 'g2/0-issue/1-issue.md'), 'utf8');
+    const md = readFileSync(join(root, 'g2/1-issue/1-issue.md'), 'utf8');
     expect(md).toContain('looks right');
     expect(md).toContain(
       `> Held by the guard (Prompt Injection Guard: unsafe). Read it on GitLab: <${WEB}/-/issues/9#note_12>`,
@@ -2881,7 +2883,7 @@ describe('the guard on every flow (stub judge and gitleaks)', () => {
     expect(run).toMatchObject({ ok: false, output: null });
     expect(run.steps.at(-1)).toMatchObject({ name: 'guard', ok: false });
     expect(run.steps.at(-1)?.note).toContain('the guard could not run');
-    expect(existsSync(join(root, 'g3/0-issue/1-issue.md'))).toBe(false);
+    expect(existsSync(join(root, 'g3/1-issue/1-issue.md'))).toBe(false);
   });
 
   it('a run redacts its log as it streams and again as a whole; the agent gets the tail redacted', async () => {
@@ -2927,17 +2929,17 @@ describe('the guard on every flow (stub judge and gitleaks)', () => {
   });
 
   it('split-window panes go out guarded, and a tree carrying personal data is a ✗ run', async () => {
-    const ok = await splitWindow(root, 'g', 1, 'notes', 'md', `key ${SECRET}\n`);
+    const ok = await splitWindow(root, 'g', 2, 'notes', 'md', `key ${SECRET}\n`);
     expect(readFileSync(join(root, 'g', ok.pane), 'utf8')).toBe('key [REDACTED:stub-secret]\n');
-    await expect(splitWindow(root, 'g', 1, 'evil', 'md', 'HOLD-ME\n')).rejects.toThrow(
+    await expect(splitWindow(root, 'g', 2, 'evil', 'md', 'HOLD-ME\n')).rejects.toThrow(
       'held by the guard',
     );
     await Bun.sleep(50);
-    expect(existsSync(join(root, 'g/1-plan/2-evil.md'))).toBe(false);
+    expect(existsSync(join(root, 'g/2-plan/2-evil.md'))).toBe(false);
     const t = tree();
     const first = t.nodes[0];
     if (first) first.label = `Route for ${NIK}`;
-    const res = await splitWindow(root, 'g', 1, 'flow', 'tree', JSON.stringify(t));
+    const res = await splitWindow(root, 'g', 2, 'flow', 'tree', JSON.stringify(t));
     expect(res.run).toMatchObject({ ok: false, output: null });
     expect(res.run?.steps.at(-1)).toMatchObject({ name: 'guard', ok: false });
     expect(res.run?.steps.at(-1)?.note).toContain('the tree carries nik');
@@ -3020,7 +3022,7 @@ describe('images, screenshots and several issues', () => {
         failed: [{ file: 'gone.png', why: expect.stringContaining('404') as string }],
       },
     });
-    const md = readFileSync(join(root, 'img/0-issue/1-issue.md'), 'utf8');
+    const md = readFileSync(join(root, 'img/1-issue/1-issue.md'), 'utf8');
     const asset = /\/api\/s\/img\/asset\/([a-z2-7]{52}\.png)/.exec(md)?.[1] ?? '';
     expect(existsSync(join(root, 'img/assets', asset))).toBe(true);
     expect(md).toContain(`![before](/api/s/img/asset/${asset})\n`); // {width=…} dropped
@@ -3055,10 +3057,10 @@ describe('images, screenshots and several issues', () => {
     const run = await newSession(root, 'multi', { ...spec(), issue: ['app#7', 'app#8'] }, glab);
     expect(run.output).toMatchObject({
       title: 'Order detail',
-      pane: '0-issue/1-app-7.md',
+      pane: '1-issue/1-app-7.md',
       issues: [
-        { ref: 'app#7', title: 'Order detail', pane: '0-issue/1-app-7.md' },
-        { ref: 'app#8', title: 'Own order detail', pane: '0-issue/2-app-8.md' },
+        { ref: 'app#7', title: 'Order detail', pane: '1-issue/1-app-7.md' },
+        { ref: 'app#8', title: 'Own order detail', pane: '1-issue/2-app-8.md' },
       ],
     });
     expect(loadSession(root, 'multi')).toMatchObject({
@@ -3069,8 +3071,8 @@ describe('images, screenshots and several issues', () => {
       ],
     });
     const again = await newSession(root, 'multi', { ...spec(), issue: 'app#7' }, glab);
-    expect(again.output).toMatchObject({ pane: '0-issue/1-issue.md' });
-    expect(readdirSync(join(root, 'multi/0-issue')).filter((f) => f.endsWith('.md'))).toEqual([
+    expect(again.output).toMatchObject({ pane: '1-issue/1-issue.md' });
+    expect(readdirSync(join(root, 'multi/1-issue')).filter((f) => f.endsWith('.md'))).toEqual([
       '1-issue.md',
     ]);
     expect(loadSession(root, 'multi')).not.toHaveProperty('issues');
@@ -3083,17 +3085,17 @@ describe('images, screenshots and several issues', () => {
     const png = join(dir, 'shot.png');
     const of = { screen: 'Manage Orders', role: 'Admin Crew' };
     const out = await shot(root, 'img', png, { ...of, when: 'before' });
-    expect(out).toMatchObject({ pane: '1-screens/1-screens.md', shots: 1 });
+    expect(out).toMatchObject({ pane: '2-screens/1-screens.md', shots: 1 });
     await shot(root, 'img', png, { ...of, when: 'after', note: '20/20 rows read New · type' });
-    const md = readFileSync(join(root, 'img/1-screens/1-screens.md'), 'utf8');
+    const md = readFileSync(join(root, 'img/2-screens/1-screens.md'), 'utf8');
     expect(md).toContain('## Manage Orders');
     expect(md).toContain(
       `| Admin Crew | ![Manage Orders · Admin Crew · before](/api/s/img/asset/${out.asset}) | ![Manage Orders · Admin Crew · after](/api/s/img/asset/${out.asset}) |`,
     );
     expect(md).toContain('- Admin Crew, after: 20/20 rows read New · type');
     const dev = await shot(root, 'img', png, { ...of, when: 'dev' });
-    expect(dev).toMatchObject({ pane: '2-deployment/1-dev-check.md', shots: 3 });
-    expect(readFileSync(join(root, 'img/2-deployment/1-dev-check.md'), 'utf8')).toContain(
+    expect(dev).toMatchObject({ pane: '3-deployment/1-dev-check.md', shots: 3 });
+    expect(readFileSync(join(root, 'img/3-deployment/1-dev-check.md'), 'utf8')).toContain(
       '| Manage Orders | Admin Crew |',
     );
     const other = { screen: 'x', role: 'y', when: 'before' };
@@ -3747,7 +3749,7 @@ describe('ladder, deploy, the MR draft and the decide diff', () => {
       expect((await ended('deployed', sha)).output).toMatchObject({
         apps: [{ repo: 'app', target: sha, deployed: sha, state: 'deployed' }],
         result: { level: 'success' },
-        pane: '1-deployment/1-deploy.log',
+        pane: '2-deployment/1-deploy.log',
       });
       expect(await ended('waiting', null)).toMatchObject({
         ok: false,
@@ -3764,7 +3766,7 @@ describe('ladder, deploy, the MR draft and the decide diff', () => {
       });
       // The pane shows this deploy, not the last one's log. Here the app writes this line alone: the
       // rest (`FETCH FAILED`) comes in the reports of the agent part.
-      expect(readFileSync(join(root, 'dep/1-deployment/1-deploy.log'), 'utf8')).toMatch(
+      expect(readFileSync(join(root, 'dep/2-deployment/1-deploy.log'), 'utf8')).toMatch(
         /^\$ tw deploy app=\w{7}\n$/,
       );
       const none = () => ({});
@@ -4081,8 +4083,8 @@ describe('acks from the chains, needs_summary and what tw watch asks for', () =>
   };
   /** A step whose name makes a ladder's ack note longer than 200 characters. */
   const LONG = 'l'.repeat(70);
-  const FLOW = '1-flow/1-flow.tree.json';
-  const ALT = '1-flow/2-alt.tree.json';
+  const FLOW = '2-flow/1-flow.tree.json';
+  const ALT = '2-flow/2-alt.tree.json';
   let seq = 0;
   /**
    * A page line, written by hand as the server writes one (`source: page` unless `fields` says
@@ -4143,7 +4145,7 @@ describe('acks from the chains, needs_summary and what tw watch asks for', () =>
           () =>
             act(root, 'r4-acks', {
               do: 'decide',
-              pane: '1.flow',
+              pane: '2.flow',
               q: 'q1',
               option: 'a',
               re: script,
@@ -4262,7 +4264,7 @@ describe('acks from the chains, needs_summary and what tw watch asks for', () =>
 
     it('decide --re on an answer in words acks working (`decide q1`) and answers it after the run line', async () => {
       const id = page('r4-acks', { kind: 'decision', pane: FLOW, q: 'q1', other: 'block it' });
-      const body = { do: 'decide', pane: '1.flow', q: 'q1', option: 'a', re: id };
+      const body = { do: 'decide', pane: '2.flow', q: 'q1', option: 'a', re: id };
       const { run: printed } = (await act(root, 'r4-acks', body)) as { run: Printed };
       expect(printed).toMatchObject({ chain: 'decide', ok: true, re: id, answered: id });
       expect(printed.needs_summary).toBe(false);
@@ -6005,7 +6007,7 @@ describe('tw resume: a save back on another machine, every text guarded on the w
     const there = same(brief(rootA, 'rs'), rootA, realpathSync(code));
     expect(same(brief(rootB, 'rs'), rootB, worktree)).toBe(there);
     expect(there).toContain(
-      'windows: 0-issue: issue (md) · 1-plan: notes (md), flow (tree), later (md)',
+      'windows: 1-issue: issue (md) · 2-plan: notes (md), flow (tree), later (md)',
     );
     // Another machine whose earlier session has a checkout of the remote, the worktree of feat/x
     // there already: it is used, not added again.
@@ -7074,7 +7076,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     git(main, 'worktree', 'add', '-q', '-b', 'fix', folder);
     await newSession(own, 'be-44', { ...spec(folder), steps: RUN_STEPS }, GLAB);
     newWindow(own, 'be-44', 'flow');
-    const made = await splitWindow(own, 'be-44', 1, 'flow', 'tree', JSON.stringify(tree()));
+    const made = await splitWindow(own, 'be-44', 2, 'flow', 'tree', JSON.stringify(tree()));
     expect(made.run?.ok).toBe(true);
     const away = () => {
       renameSync(folder, `${folder}-away`);
@@ -7085,7 +7087,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     const sha = git(main, 'rev-parse', 'HEAD');
     return { own, main: realpathSync(main), folder, sha, away, back };
   };
-  const PANE = '1-flow/1-flow.tree.json';
+  const PANE = '2-flow/1-flow.tree.json';
 
   it("stands in: not another project's checkout, one without the commit, one that fetches by itself or one that is gone too; a closed session's does, the first by path", async () => {
     const x = await setup();
@@ -7137,7 +7139,7 @@ describe('a repo whose folder is gone: code read elsewhere, else what to do', ()
     expect(text.split('\n')[at - 1]).toStartWith('  app @ ');
     expect(text.split('\n')[at + 1]).toStartWith('tw repoint be-44 ');
     // What waits on the user still shows, its lines as the tree holds them.
-    expect(text).toContain('❓1 be-44:1.flow: Block Crew?');
+    expect(text).toContain('❓1 be-44:2.flow: Block Crew?');
     const file = join(x.own, 'be-44/session.json');
     const steps = Object.fromEntries(
       Array.from({ length: 8 }, (_, i) => [`${'s'.repeat(1800)}${String(i)}`, RUN_STEPS.ok]),
