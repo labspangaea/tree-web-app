@@ -1,0 +1,13 @@
+#!/bin/sh
+# tree-web, from any folder and shell: the app's own program on bun, whose --no-env-file keeps the
+# current folder's .env out of it. A symlink to this file works too.
+me=$0
+while [ -L "$me" ]; do
+  to=$(readlink "$me")
+  case $to in /*) me=$to ;; *) me=$(dirname "$me")/$to ;; esac
+done
+command -v bun >/dev/null 2>&1 || {
+  echo 'tree-web needs bun, which is not on the PATH: https://bun.sh' >&2
+  exit 127
+}
+exec bun --no-env-file "$(dirname "$me")/tw.ts" "$@"

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "app/{tw,page,phone}.ts",
+    "scripts/lint.ts",
+    "tests/*.test.ts",
+    "evals/{page_fixture,run_guard_eval}.ts"
+  ],
+  "project": ["{app,shared}/*.ts", "{scripts,tests,evals}/*.ts"],
+  "includeEntryExports": true,
+  "ignoreIssues": { "shared/*.ts": ["exports", "types"] },
+  "include": [
+    "files",
+    "exports",
+    "types",
+    "nsExports",
+    "nsTypes",
+    "duplicates",
+    "enumMembers",
+    "namespaceMembers"
+  ]
+}

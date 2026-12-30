@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ESNext"],
+    "types": ["bun"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "paths": {
+      "joi": ["./node_modules/joi"]
+    },
+    "typeRoots": ["./node_modules/@types"]
+  },
+  "include": ["app/*.ts", "shared/*.ts", "scripts/*.ts", "tests/*.ts", "evals/*.ts"],
+  "exclude": ["app/page.ts", "app/phone.ts", "app/client.ts"]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "tree-web-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "The local page of tree-web: sessions, panes, questions and approvals. It installs nothing to run: joi is bundled in shared/vendor.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/labspangaea/tree-web-app.git"
+  },
+  "scripts": {
+    "lint": "bun --no-env-file scripts/lint.ts",
+    "test": "bun --no-env-file test ./tests/",
+    "coverage": "bun --no-env-file test --coverage ./tests/"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/bun": "1.4.0",
+    "@typescript-eslint/utils": "8.69.0",
+    "eslint": "10.9.1",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "joi": "18.2.5",
+    "jscpd": "5.4.3",
+    "knip": "6.51.1",
+    "prettier": "3.9.6",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.69.0"
+  }
+}

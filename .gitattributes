@@ -1,0 +1,2 @@
+# LF in every checkout, Windows and WSL too: a shell script such as `tree-web` breaks with CRLF.
+* text=auto eol=lf
