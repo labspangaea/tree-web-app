@@ -144,6 +144,7 @@ describe('the list the agent part keeps', () => {
     expect(brief(root, 'p-9')).toContain('progress: 0 of 2 done · doing: 1 Read the code');
     expect(await set(['Fix it'], 'drop')).toBe('0 of 1 done · doing: 1 Read the code');
     await expect(set(['Unknown'], 'drop')).rejects.toThrow('no item "Unknown"');
+    await expect(set(['1'], 'drop', 'why')).rejects.toThrow('drop takes no --note');
     await expect(set(['1', 'x'], 'done', 'n')).rejects.toThrow('--note is for one item');
   });
 

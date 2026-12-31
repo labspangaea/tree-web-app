@@ -2168,6 +2168,13 @@ describe('close: ^B s, then x on the page', () => {
     expect(text.status).toBe(409);
     expect(((await text.json()) as { error: string }).error).toContain('cl is closed');
     expect((await post('close')).status).toBe(409);
+    // tw brief gives the whole command that opens it again as it was.
+    const [r] = loadSession(root, 'cl').repos;
+    const last = brief(root, 'cl').trimEnd().split('\n').at(-1);
+    expect(last).toStartWith('next: closed since ');
+    expect(last).toEndWith(
+      ` new-session cl --issue 'app#7' --repo app=${r?.path ?? ''}@${r?.ref ?? ''}`,
+    );
   });
 });
 

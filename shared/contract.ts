@@ -194,7 +194,7 @@ export function contractMisfit(serves: readonly string[], needs: readonly string
     !app.some((v) => plugin.some((need) => need.major === v.major));
   return pluginOld
     ? `${speaks} speaks ${needs.join(' and ')}: update the plugin: /plugin update tree-web`
-    : `${speaks} needs ${needs.join(' or ')}: update the app, then run tw down and tw up`;
+    : `${speaks} needs ${needs.join(' or ')}: run tw down, then tw up, which starts the right one`;
 }
 
 // ---- a report ----------------------------------------------------------------------------------

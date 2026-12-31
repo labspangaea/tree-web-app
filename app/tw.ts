@@ -3724,6 +3724,8 @@ export async function setProgress(
     throw new UsageError(
       `an item and its note: one line each, at most ${String(NOTE_CHARS)} characters`,
     );
+  if (status === PROGRESS_DROP && note?.trim())
+    throw new UsageError('drop takes no --note: the item goes, and its note with it');
   if (status === PROGRESS_DROP && texts.length)
     throw new UsageError(`no item ${JSON.stringify(texts[0])}: tw progress ${s} lists them`);
   const guarded = texts.length ? await guard(root, s, 'out', 'progress', texts) : undefined;
@@ -5093,6 +5095,19 @@ function heldBrief(root: string, s: string): string[] {
   ];
 }
 
+/** The whole `tw new-session` that opens `s` again as it was: its issues, and its repos at their refs. */
+const reopenCommand = (root: string, s: string, session: Session) =>
+  [
+    agentCommand(root),
+    'new-session',
+    s,
+    ...(session.issues ?? [session.issue]).flatMap((i) => [
+      '--issue',
+      shellWord(`${i.repo}#${String(i.iid)}`),
+    ]),
+    ...session.repos.flatMap((r) => ['--repo', shellWord(`${r.name}=${r.path}@${r.ref}`)]),
+  ].join(' ');
+
 /**
  * `tw brief <s>`: where a fresh session (after /clear) picks the work up, in at most BRIEF_BYTES of
  * plain text. The session (its title and the profile it runs in on the first line, its issues,
@@ -5216,6 +5231,8 @@ export function brief(
    * the terminal, then a wait), and a session before this one had them in hand.
    */
   const next = (): string => {
+    if (session.closed)
+      return `next: closed since ${clock(session.closed, now)}; only when the user wants to go on, reopen it: ${reopenCommand(root, s, session)}`;
     const working = new Set(running.map((r) => r.re));
     const theirs = (x: OpenMessage) =>
       x.line.kind === CHAT_KIND.HELD || x.line.source === SOURCE.SCRIPT;
@@ -6480,7 +6497,9 @@ async function followChats(
     if (place !== null) continue;
     sessionDir(root, s);
     if (isClosed(root, s))
-      throw new UsageError(`session ${s} is closed on the page; new-session ${s} reopens it`);
+      throw new UsageError(
+        `session ${s} is closed on the page: tw brief ${s} says how to reopen it`,
+      );
   }
   for (const [s, ids] of Object.entries(delivered)) deliver(root, s, ids);
   const starts = Object.values(follow).includes(null);
@@ -9069,7 +9088,7 @@ export function startServer(opts: {
   ) => {
     // Nobody watches a closed session: a message there would wait unread, as on fe-27.
     if (session.closed)
-      return fail(HTTP.CONFLICT, `session ${s} is closed; new-session ${s} reopens it`);
+      return fail(HTTP.CONFLICT, `session ${s} is closed: tw brief ${s} says how to reopen it`);
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const action = eventAction(body);
