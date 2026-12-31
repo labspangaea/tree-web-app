@@ -756,10 +756,19 @@
       .pg-note {
         font-size: var(--t-meta);
       }
+      .pg-when time {
+        white-space: nowrap;
+      }
       .pg-note {
         display: block;
         grid-column: 2 / -1;
         overflow-wrap: anywhere;
+      }
+      /* A whole time leaves the item too little room beside it. */
+      @media (max-width: 40rem) {
+        .pg-row[data-status='doing'] .pg-when {
+          grid-column: 2 / -1;
+        }
       }
       .picker {
         display: none;
@@ -2829,6 +2838,10 @@
         list-style: none;
         text-wrap: pretty;
       }
+      #goto-n {
+        width: 100%;
+        margin-top: var(--s2);
+      }
       .kill-status:empty {
         display: none;
       }
@@ -4520,12 +4533,18 @@
       <dl class="keys-list">
         <dt><kbd>0</kbd>&#8211;<kbd>9</kbd></dt>
         <dd>window</dd>
+        <dt><kbd>'</kbd></dt>
+        <dd>a window by its number, for 10 and up</dd>
+        <dt><kbd>l</kbd></dt>
+        <dd>the window you were in before</dd>
         <dt><kbd>t</kbd></dt>
         <dd>progress: what is being done, and what is next</dd>
         <dt><kbd>n</kbd> <kbd>p</kbd></dt>
         <dd>next or previous window</dd>
         <dt><kbd>(</kbd> <kbd>)</kbd></dt>
         <dd>previous or next session</dd>
+        <dt><kbd>L</kbd></dt>
+        <dd>the session you were in before</dd>
         <dt><kbd>s</kbd></dt>
         <dd>session list (<kbd>x</kbd> there closes one, asks first)</dd>
         <dt><kbd>w</kbd></dt>
@@ -4536,7 +4555,7 @@
         <dt><kbd>o</kbd></dt>
         <dd>next pane</dd>
         <dt><kbd>&#8592;&#8595;&#8593;&#8594;</kbd></dt>
-        <dd>the pane that way (or <kbd>hjkl</kbd>)</dd>
+        <dd>the pane that way</dd>
         <dt><kbd>;</kbd></dt>
         <dd>the last pane</dd>
         <dt><kbd>q</kbd></dt>
@@ -4810,6 +4829,28 @@
           >
             Save and close
           </button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- ^B ': tmux's prompt for a window's number, in the kill prompt's style. -->
+    <dialog id="goto" class="kill-dlg" aria-labelledby="goto-q">
+      <form id="goto-form">
+        <p class="kill-h"><label id="goto-q" class="kill-q" for="goto-n">Window number</label></p>
+        <input
+          id="goto-n"
+          class="store-url"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          aria-describedby="goto-err"
+          required
+          autofocus
+        />
+        <p id="goto-err" class="kill-err" role="alert" hidden></p>
+        <div class="kill-btns">
+          <button id="goto-no" class="btn press" type="button">Cancel</button>
+          <button class="btn btn-solid press" type="submit">Go</button>
         </div>
       </form>
     </dialog>

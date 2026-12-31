@@ -61,7 +61,7 @@ const GOOD: readonly (readonly [string, object])[] = [
   [AGENT_ACT.WINDOW, { name: 'plan' }],
   [AGENT_ACT.PANE, { window: 1, name: 'notes', kind: 'md', text: '# hi' }],
   [AGENT_ACT.PANE, { window: 1, name: 'flow', kind: 'tree', text: JSON.stringify(tree()) }],
-  [AGENT_ACT.DECIDE, { pane: '1.flow', q: 'q1', option: 'a' }],
+  [AGENT_ACT.DECIDE, { pane: '2.flow', q: 'q1', option: 'a' }],
   [AGENT_ACT.SEND, { text: 'hello' }],
   [AGENT_ACT.SUMMARIZE, { run: 'RUN', text: 'a short one' }],
   [AGENT_ACT.ACK, { msg: 'MSG', state: 'received' }],
@@ -295,7 +295,7 @@ describe('act and read', () => {
     const huge = 'x'.repeat(9 * 1024 * 1024);
     const over = act('pane', { window: 1, name: 'huge', kind: 'md', text: huge });
     await expect(over).rejects.toThrow('(413)');
-    expect(readdirSync(join(root, S, '1-plan')).join()).not.toContain('huge');
+    expect(readdirSync(join(root, S, '2-plan')).join()).not.toContain('huge');
   });
 
   it('a text that waits for the judge is answered later, once, and a job of a server before is none', async () => {

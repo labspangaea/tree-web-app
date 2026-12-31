@@ -23,8 +23,8 @@ const app = appOf(env);
 const key = await softKey();
 beforeAll(async () => {
   await start(S);
-  await splitWindow(root, S, 0, 'note', 'md', 'The comment.\n');
-  await splitWindow(root, S, 0, 'mr-app', 'md', '## What\n\nTotals are right again.\n');
+  await splitWindow(root, S, 1, 'note', 'md', 'The comment.\n');
+  await splitWindow(root, S, 1, 'mr-app', 'md', '## What\n\nTotals are right again.\n');
   storePasskey(root, key, origin);
   await app.up();
 });
@@ -38,7 +38,7 @@ const agent = (path: string, body?: object) =>
   askApp({ root, port: Number(env.TREE_WEB_PORT) }, `/api/s/${S}/${path}`, body);
 const web = 'https://gitlab.example.com/g/demo';
 const ACTIONS: Action[] = [
-  { do: 'comment', repo: 'app', issue: 7, pin: '0.note', web },
+  { do: 'comment', repo: 'app', issue: 7, pin: '1.note', web },
   { do: 'close', repo: 'app', issue: 7, web },
 ];
 interface Rec {
@@ -94,12 +94,12 @@ it('an approved action is begun by one alone: another at work is busy, also afte
 it('a pinned copy that changed after the approval is carried out by nothing', async () => {
   const id = await approved(DO);
   forge(id);
-  expect((await refusal(carrier(id)())).message).toContain('0.note');
-  expect((await refusal(carrier(id)({ at: 0, did: STARTED }))).message).toContain('0.note');
-  const mr = await approved({ action: 'mr', title: 'Open it', pins: ['0.mr-app'] });
+  expect((await refusal(carrier(id)())).message).toContain('1.note');
+  expect((await refusal(carrier(id)({ at: 0, did: STARTED }))).message).toContain('1.note');
+  const mr = await approved({ action: 'mr', title: 'Open it', pins: ['1.mr-app'] });
   const final = () => agent('act', { do: 'mr-final', repo: 'app', ask: mr, uploads: {} });
   forge(mr);
-  expect((await refusal(final())).message).toContain('0.mr-app');
+  expect((await refusal(final())).message).toContain('1.mr-app');
 });
 
 /** Contract test 25. */
@@ -118,7 +118,7 @@ it('the text signed for typed actions is the app’s own, and other words or ano
   const titled = [{ ...ACTIONS[1], title: 'Something else' }];
   expect((await refusal(asks({ ...DO, do: titled }))).exit).not.toBe(0);
   // Signed as a bare text, it lets no action begin.
-  const bare = await approved({ action: 'comment', title: 'Post it', pins: ['0.note'] });
+  const bare = await approved({ action: 'comment', title: 'Post it', pins: ['1.note'] });
   expect((await refusal(carrier(bare)())).message).toContain('signed no typed actions');
 });
 

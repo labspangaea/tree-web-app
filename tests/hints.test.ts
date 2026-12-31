@@ -135,7 +135,7 @@ describe('through what a watch gets', () => {
       { id: 'b', label: 'No' },
     ];
     await question(root, 'h-2', { text: 'Go?', options });
-    const pane = '1-questions/1-questions.tree.json';
+    const pane = '2-questions/1-questions.tree.json';
     const run = await decidePane(root, 'h-2', pane, 'q1', 'z');
     expect(run.ok).toBe(false);
     const line = page({ kind: 'decision', pane, q: 'q1', option: 'z', run: run.id });

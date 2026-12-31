@@ -120,7 +120,7 @@ const runs = (s: string, chain: string) =>
     .filter((r) => r.chain === chain);
 const looksNew = (s: string) => {
   expect(existsSync(at(s, 'session.json'))).toBe(false);
-  expect(existsSync(at(s, '0-issue'))).toBe(false);
+  expect(existsSync(at(s, '1-issue'))).toBe(false);
   expect(existsSync(at(s, 'progress.json'))).toBe(false);
 };
 
@@ -195,7 +195,7 @@ describe('a held text', () => {
     expect(said.ok).toBe(true);
     expect(JSON.stringify(said)).not.toContain(RAW);
     look();
-    expect(read('held-raw', '0-issue/1-issue.md')).toContain('(title held by the guard)');
+    expect(read('held-raw', '1-issue/1-issue.md')).toContain('(title held by the guard)');
   });
 });
 
@@ -219,7 +219,7 @@ describe('an app that is killed and started again', () => {
     const done = await report('killed', run, 2, { images });
     expect(done).toMatchObject({ ok: true, output: { assets: { saved: 2, failed: [] } } });
     expect(runs('killed', 'guard')).toHaveLength(1);
-    expect(read('killed', '0-issue/1-issue.md').match(/\/asset\//g)).toHaveLength(2);
+    expect(read('killed', '1-issue/1-issue.md').match(/\/asset\//g)).toHaveLength(2);
     expect(readdirSync(at('killed', 'runs')).filter((f) => f.startsWith('.'))).toEqual([]);
   });
 
@@ -300,7 +300,7 @@ describe('a session that is not finished', () => {
 
   it('session.json is written last: without a pane there is none', async () => {
     const s = 'no-pane';
-    write(at(s), { '0-issue': 'a file where the window goes' });
+    write(at(s), { '1-issue': 'a file where the window goes' });
     const said = await report(s, await begin(s), 1, texts(text('d')));
     expect(said).toMatchObject({ ok: false, steps: [{}, {}, {}, {}, { name: 'pane', ok: false }] });
     expect(existsSync(at(s, 'session.json'))).toBe(false);
@@ -430,7 +430,7 @@ describe('an image', () => {
     expect(done).toMatchObject({
       output: { assets: { saved: 2, failed: [{ file: 'c.png', why: 'gone' }] } },
     });
-    const pane = read(s, '0-issue/1-issue.md');
+    const pane = read(s, '1-issue/1-issue.md');
     for (const [name, asset] of [
       ['a', a],
       ['b', b],

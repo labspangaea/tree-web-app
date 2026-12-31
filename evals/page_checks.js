@@ -304,7 +304,7 @@ async (page) => {
   await shot('chat-links-and-sources');
 
   // --- Images and several issues -----------------------------------------------------
-  await open(0);
+  await open(1);
   await check(
     'An image QA attached shows inline from the session; any other image stays a link',
     async () => {
@@ -343,7 +343,7 @@ async (page) => {
   await check(
     '"Open …" on a run card scrolls its pane into view and flashes the pane header',
     async () => {
-      await open(0);
+      await open(1);
       const card = await expand('run');
       const btn = card.locator('button:has-text("Open"), a:has-text("Open")').first();
       await btn.click();
@@ -3405,7 +3405,7 @@ async (page) => {
       [label, sel],
     );
   await page.setViewportSize({ width: 1440, height: 900 });
-  await open(0);
+  await open(1);
   await check(
     'The approvals bar meets the header with no line of chat between them: it sits above the timeline\'s scroll, not inside it, so at every scroll position the bar starts where the header ends, the timeline starts where the bar ends, and no chat text reaches the pixel rows at the seam',
     async () => {
@@ -3473,15 +3473,15 @@ async (page) => {
     },
   );
   await check(
-    'At 390 px the selected window tab stays whole inside the tab strip and only the strip scrolls, never the page: after the browser narrows on window 10, on load, by keys (^B p and ^B n, ← and → in the strip) and from the chat\'s Open; a busy tab keeps its full width; and the picker keeps its selected pane in view (^B o)',
+    'At 390 px the selected window tab stays whole inside the tab strip and only the strip scrolls, never the page: after the browser narrows on window 11, on load, by keys (^B p and ^B n, ← and → in the strip) and from the chat\'s Open; a busy tab keeps its full width; and the picker keeps its selected pane in view (^B o)',
     async () => {
       const seen = [];
       await open(reviewN);
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForTimeout(300);
-      seen.push(await selectedSeen('narrowed on window 10'));
+      seen.push(await selectedSeen('narrowed on window 11'));
       await open(reviewN);
-      seen.push(await selectedSeen('loaded on window 10'));
+      seen.push(await selectedSeen('loaded on window 11'));
       for (const k of ['p', 'p', 'n', 'n', 'n']) {
         await page.keyboard.press('Control+b');
         await page.keyboard.press(k);
@@ -3494,18 +3494,18 @@ async (page) => {
         await page.waitForTimeout(120);
         seen.push(await selectedSeen(k));
       }
-      await open(0);
+      await open(1);
       await page.locator('#chat-toggle').click();
       await page.waitForTimeout(300);
       const opened = await page.evaluate(() => {
         const b = [...document.querySelectorAll('#timeline li.entry.note button')].find((x) =>
-          /Claude opened 10 review/.test(x.closest('li')?.textContent ?? ''),
+          /Claude opened 11 review/.test(x.closest('li')?.textContent ?? ''),
         );
         b?.click();
         return Boolean(b);
       });
       await page.waitForTimeout(200);
-      seen.push(await selectedSeen('the chat\'s Open on "Claude opened 10 review"'));
+      seen.push(await selectedSeen('the chat\'s Open on "Claude opened 11 review"'));
       // Its label whole inside it (scrollWidth would count the marching dashes, which slide past its edge).
       const busy = await page.evaluate(() =>
         [...document.querySelectorAll('#tabs .tab[data-busy]')].map((t) => {
@@ -3541,9 +3541,9 @@ async (page) => {
     'Narrow (390 px), the pane picker lists each window\'s panes in the order the wide layout shows them, row by row (the review window: its trees flow, ui-tree and flow-detail first, then findings and decisions), and a window with no active pane kept opens on the first',
     async () => {
       await page.evaluate((k) => localStorage.removeItem(k), activeKey);
-      await open(0);
+      await open(1);
       const ns = await page.evaluate(() =>
-        [...document.querySelectorAll('#tabs .tab .tab-n')].map((x) => x.textContent).filter((x) => x && x !== '9'),
+        [...document.querySelectorAll('#tabs .tab .tab-n')].map((x) => x.textContent).filter((x) => x && x !== '0' && x !== '9'),
       );
       const short = (p) => (p ? p.split('/')[1].replace(/^\d+-|\.(tree\.json|md|log)$/g, '') : null);
       const windows = [];
@@ -3609,7 +3609,7 @@ async (page) => {
         }, label);
       const seen = [];
       for (const [label, w] of [['narrowest', '1px'], ['widest', '9999px']]) {
-        await open(0);
+        await open(1);
         await page.evaluate((x) => document.querySelector('.work').style.setProperty('--chat-w', x), w);
         await page.waitForTimeout(200);
         seen.push(await read(label));
@@ -3617,7 +3617,7 @@ async (page) => {
       }
       await page.evaluate(() => document.querySelector('.work').style.removeProperty('--chat-w'));
       await page.setViewportSize({ width: 390, height: 844 });
-      await open(0);
+      await open(1);
       await page.locator('#chat-toggle').click();
       await page.waitForTimeout(300);
       seen.push(await read('390 px'));
@@ -3636,7 +3636,7 @@ async (page) => {
   );
 
   // --- Approvals; last, since Decline changes the fixture ---------------------------
-  await open(0);
+  await open(1);
   await check(
     'A pending approval shows the action, the title, what will happen and the expiry, with approve and decline; a bar pins it over the chat',
     async () => {
@@ -3834,7 +3834,7 @@ async (page) => {
     },
   );
   await check(
-    'Pane keys, as tmux (window 10: flow | ui-tree, then flow-detail, then findings | decisions): ^B → ← ↓ ↑ and l h j k go to the pane that way, a tie to the one left last, wrapping past the edge; ^B ; goes to the pane left last and back; ^B q shows the numbers 1-5 big and 3 goes to the third pane, another key only hides them, and they go by themselves after 3 s; a zoomed pane steps to the next, zoomed; at 390 px the keys step through the picker, whose tabs show the numbers',
+    'Pane keys, as tmux (window 11: flow | ui-tree, then flow-detail, then findings | decisions): ^B → ← ↓ ↑ go to the pane that way, a tie to the one left last, wrapping past the edge; ^B ; goes to the pane left last and back; ^B q shows the numbers 1-5 big and 3 goes to the third pane, another key only hides them, and they go by themselves after 3 s; a zoomed pane steps to the next, zoomed; at 390 px the keys step through the picker, whose tabs show the numbers',
     async () => {
       const at = () =>
         page.evaluate(() => {
@@ -3875,7 +3875,7 @@ async (page) => {
       await open(reviewN);
       await activate('flow');
       const start = await at();
-      const keys = ['ArrowRight', 'l', 'j', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'k', 'ArrowUp', 'h', 'ArrowLeft', 'ArrowUp'];
+      const keys = ['ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowLeft', 'ArrowUp'];
       const moves = [];
       for (const k of keys) moves.push(await go(k));
       const want = ['ui-tree', 'flow', 'flow-detail', 'findings', 'decisions', 'flow-detail', 'decisions', 'flow-detail', 'flow', 'ui-tree', 'flow', 'findings'];
@@ -3902,7 +3902,7 @@ async (page) => {
       await go('z');
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForTimeout(300);
-      const narrow = [await go('ArrowRight'), await go('ArrowDown'), await go('ArrowLeft'), await go('k')];
+      const narrow = [await go('ArrowRight'), await go('ArrowDown'), await go('ArrowLeft'), await go('ArrowUp')];
       const nBefore = await layout();
       await page.keyboard.press('Control+b');
       await page.keyboard.press('q');
@@ -4024,7 +4024,7 @@ async (page) => {
     },
   );
   await check(
-    "The active pane, as tmux marks it: its 1 px rule turns accent all round and its title bar takes the accent's tint, at once (no transition), and ^B l moves both; nothing marks a pane in a window of one pane, zoomed, or at 390 px. Each window keeps its active pane, as tmux's: back on window 10 from another window, after a page load, ui-tree is active again, wide and narrow",
+    "The active pane, as tmux marks it: its 1 px rule turns accent all round and its title bar takes the accent's tint, at once (no transition), and ^B → moves both; nothing marks a pane in a window of one pane, zoomed, or at 390 px. Each window keeps its active pane, as tmux's: back on window 11 from another window, after a page load, ui-tree is active again, wide and narrow",
     async () => {
       // Each shown pane's name, with [1px+tint] for an accent rule and a tinted title bar, ~ for a transition.
       const marks = () =>
@@ -4052,7 +4052,7 @@ async (page) => {
       await open(reviewN);
       await activate('flow');
       const start = await marks();
-      await prefix('l');
+      await prefix('ArrowRight');
       const moved = await marks();
       await shot('active-pane');
       await prefix('z');
@@ -4060,7 +4060,7 @@ async (page) => {
       await prefix('z');
       await open(await windowN('notes'));
       const alone = await marks();
-      // Back on window 10 (open loads the page), the pane it was left on.
+      // Back on window 11 (open loads the page), the pane it was left on.
       await open(reviewN);
       const back = await marks();
       await page.setViewportSize({ width: 390, height: 844 });
@@ -4211,7 +4211,7 @@ async (page) => {
         await page.waitForTimeout(500);
       };
       const look = async (name) => {
-        await open(0);
+        await open(1);
         // The id grows until the issue is cut, then until it is cut itself.
         const grown = [];
         for (let n = 4; n <= 240; n += 4) grown.push(await bar('x'.repeat(n)));
@@ -4321,9 +4321,9 @@ async (page) => {
         return items.map((it, i) => ({ ...it, text: `(${KEYS[i]}) ${it.text}` }));
       };
       const texts = (items) => items.map((it) => it.text).join('|');
-      await open(0);
-      const tree1 = rowsOf(s, 0, true);
-      const first = want.find((x) => x.id === s)?.windows.find((w) => w.n === 0);
+      await open(1);
+      const tree1 = rowsOf(s, 1, true);
+      const first = want.find((x) => x.id === s)?.windows.find((w) => w.n === 1);
       await prefix('w', 700);
       const w1 = await list();
       await shot('choose-tree');
@@ -4633,7 +4633,7 @@ async (page) => {
           };
         });
       try {
-        await open(0);
+        await open(1);
         await page.locator('#keys-btn').click();
         await page.waitForTimeout(250);
         const before = await read();
@@ -4826,7 +4826,7 @@ async (page) => {
       try {
         const { root } = await page.evaluate(() => pageFetch('/health').then((r) => r.json()));
         const url = `file://${root}/.repos/store.git`;
-        await open(0);
+        await open(1);
         await page.locator('#keys-btn').click();
         const before = await until(async () => {
           const r = await read();
@@ -5316,7 +5316,7 @@ async (page) => {
           focus: document.activeElement?.id || document.activeElement?.dataset.key || '',
         }));
       try {
-        await open(0);
+        await open(1);
         await page.locator('#keys-btn').click();
         await page.locator('#keys-devs .pair-dev').waitFor();
         const listed = await read();
@@ -5369,11 +5369,11 @@ async (page) => {
     );
 
   await check(
-    'The progress window is the first tab: ^B t opens it, and it says what is done now, what waits for you, what is next and how each step last ran; steps set in the terminal show without a reload, in its tab too, wide and narrow; Answer opens what waits, by the keyboard, and Esc comes back to it',
+    'The progress window is the first tab: ^B 0 opens it, and it says what is done now, what waits for you, what is next and how each step last ran; steps set in the terminal show without a reload, in its tab too, wide and narrow; Answer opens what waits, by the keyboard, and Esc comes back to it',
     async () => {
-      await open(0);
+      await open(1);
       await page.locator('body').press('Control+b');
-      await page.keyboard.press('t');
+      await page.keyboard.press('0');
       const box = page.locator('#progress');
       await box.locator('.pg-top').waitFor({ timeout: 4000 });
       const read = () =>
@@ -5422,26 +5422,181 @@ async (page) => {
       const log = await page.evaluate(() => document.querySelector('#tabs [aria-selected="true"]').innerText);
       return {
         passed:
-          before.url.includes('w=progress') &&
-          before.first === 'progress' &&
+          before.url.endsWith('&w=0') &&
+          before.first === '0 progress' &&
           before.selected === 'true' &&
           before.named === 'Progress' &&
           before.steps.length === 0 &&
           before.runs.length > 4 &&
           /^(fe-ci running|Claude has not listed its steps yet)/.test(before.now[0]) &&
-          listed.first === 'progress 3/14' &&
+          listed.first === '0 progress 3/14' &&
           listed.heads.join() === 'Now,For you,Next,Steps: 3 of 14 done,Last runs' &&
-          /^Add the type to the order query started just now 2 of 3 queries$/.test(listed.now[0]) &&
+          /^Add the type to the order query started \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d 2 of 3 queries$/.test(listed.now[0]) &&
           listed.next[0] === 'Show the type on the detail page' &&
           /^✓ Reproduce the missing type done just now two orders/.test(listed.steps[1]) &&
           [before, listed, narrow, later].every((x) => x.fits && x.above) &&
           narrow.steps.length === 14 &&
-          later.first === 'progress 4/14' &&
+          later.first === '0 progress 4/14' &&
           later.next[0] === 'Update the API description' &&
           kept &&
           back &&
           /runs|deployment/.test(log),
         evidence: JSON.stringify({ before, listed, narrow: narrow.fits, later: later.now, kept, back, log }),
+      };
+    },
+  );
+
+  // The step being done, from the server's list; the browser in time zones either side of UTC.
+  await check(
+    'A step being done says when it started as RFC 3339 with the local offset, to the second (a <time> whose datetime is the same), under Now and in the list, whole on one line, wide and at 390 px, in a zone of +05:30 and of -03:30',
+    async () => {
+      const started = await page.evaluate(async (x) => {
+        const windows = await (await pageFetch(`/api/s/${x}/windows`)).json();
+        return windows[0].items.filter((i) => i.status === 'doing').map((i) => i.started);
+      }, s);
+      const at = started.map((x) => Math.floor(Date.parse(x) / 1000) * 1000);
+      const cdp = await page.context().newCDPSession(page);
+      const seen = [];
+      try {
+        for (const [timezoneId, offset] of [['Asia/Kolkata', '+05:30'], ['America/St_Johns', '-03:30']]) {
+          await cdp.send('Emulation.setTimezoneOverride', { timezoneId });
+          for (const width of [1440, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await open('progress');
+            const r = await page.evaluate(() => {
+              const box = document.querySelector('#progress');
+              return {
+                times: [...box.querySelectorAll('dd:first-of-type time, [data-status="doing"] time')].map((t) => ({
+                  text: t.textContent,
+                  same: t.dateTime === t.textContent,
+                  before: t.previousSibling.textContent.trim(),
+                  lines: t.getClientRects().length,
+                })),
+                fits: box.scrollWidth <= box.clientWidth,
+                item: Math.round(box.querySelector('[data-status="doing"] .pg-item').getBoundingClientRect().width),
+              };
+            });
+            const ok =
+              r.fits &&
+              r.item > 200 &&
+              r.times.length === 2 * at.length &&
+              r.times.every((t, i) => t.same && t.before === 'started' && t.lines === 1 && /^\d{4}(-\d\d){2}T\d\d(:\d\d){2}[+-]\d\d:\d\d$/.test(t.text) && t.text.endsWith(offset) && Date.parse(t.text) === at[i % at.length]);
+            seen.push({ timezoneId, width, ok, ...r });
+          }
+        }
+      } finally {
+        await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+        await cdp.detach();
+        await page.setViewportSize({ width: 1440, height: 900 });
+      }
+      return { passed: started.length > 0 && seen.every((x) => x.ok), evidence: JSON.stringify({ started, seen }) };
+    },
+  );
+
+  // ui is numbered as tmux does; ui-b was made before that (page_fixture.ts), and saved and resumed.
+  const tabsNow = () =>
+    page.evaluate(() => ({
+      at: location.search,
+      tabs: [...document.querySelectorAll('#tabs .tab')].map((t) =>
+        ['.tab-n', '.tab-name'].map((x) => t.querySelector(x).textContent).join(' ').trim(),
+      ),
+      first: document.querySelector('#tabs .tab')?.title,
+      on: document.querySelector('#tabs [aria-selected="true"] .tab-name')?.textContent,
+    }));
+  const after = async (k) => {
+    await page.keyboard.press('Control+b');
+    await page.keyboard.press(k);
+    await page.waitForTimeout(k === 'L' ? 1500 : 200);
+    return tabsNow();
+  };
+  await check(
+    'Windows as in tmux: progress is 0 and the issue 1, on the tab, its tooltip and the keys, and ^B t and ?w=progress still open progress. A session whose issue is window 0 keeps that, saved and resumed too: ^B 0 is its issue, and progress has no number (^B t)',
+    async () => {
+      await open('progress');
+      const ui = [await tabsNow(), await after('1'), await after('0'), await after('1'), await after('t')];
+      await page.goto(`${base}/?s=ui-b&w=progress`);
+      await page.waitForTimeout(1800);
+      const old = [await tabsNow(), await after('0'), await after('1'), await after('t')];
+      await shot('progress-old-session');
+      return {
+        passed:
+          ui[0].tabs.slice(0, 3).join() === '0 progress,1 issue,2 plan' &&
+          ui[0].first === 'Window 0 (^B 0)' &&
+          ui.map((x) => x.on).join() === 'progress,issue,progress,issue,progress' &&
+          ui[2].at === `?s=${s}&w=0` &&
+          old[0].tabs.join() === 'progress,0 issue,1 runs,9 changes' &&
+          old[0].first === 'Progress (^B t)' &&
+          old.map((x) => x.on).join() === 'progress,issue,runs,progress' &&
+          old[3].at === '?s=ui-b&w=progress',
+        evidence: JSON.stringify({ ui, old }),
+      };
+    },
+  );
+  await check(
+    '^B l goes to the window you were in before and back, and ^B L to the session you were in before and back; with none before, both do nothing. h, j and k do nothing',
+    async () => {
+      await page.evaluate((k) => localStorage.removeItem(k), `tree-web:window:${s}`);
+      await open(1);
+      const none = [await after('l'), await after('L')].map((x) => x.at);
+      const steps = [];
+      for (const k of ['2', 'l', 'l', 'h', 'j', 'k', ')', 'L', 'l', 'L', 'L']) {
+        const r = await after(k);
+        if (k === ')') await page.waitForTimeout(1500);
+        steps.push(`${k} ${k === ')' ? (await tabsNow()).at : r.at}`);
+      }
+      const [one, two] = [`?s=${s}&w=1`, `?s=${s}&w=2`];
+      const b = steps[6].slice(2);
+      return {
+        passed:
+          none.join() === `${one},${one}` &&
+          b.startsWith('?s=ui-b&w=') &&
+          steps.join() === [`2 ${two}`, `l ${one}`, `l ${two}`, `h ${two}`, `j ${two}`, `k ${two}`, `) ${b}`, `L ${two}`, `l ${one}`, `L ${b}`, `L ${one}`].join(),
+        evidence: JSON.stringify({ none, steps }),
+      };
+    },
+  );
+  await check(
+    "^B ' asks for a window's number, the cursor in its field: a number of two digits and Enter goes there; one that isn't there is said in the prompt, which stays, and Esc closes it with the window as it was; at 390 px it fits",
+    async () => {
+      await open(1);
+      const manyN = await windowN('many');
+      const prompt = () =>
+        page.evaluate(() => {
+          const d = document.querySelector('#goto');
+          const r = d.getBoundingClientRect();
+          return {
+            open: d.open,
+            focus: document.activeElement?.id,
+            value: document.querySelector('#goto-n').value,
+            err: document.querySelector('#goto-err').hidden ? '' : document.querySelector('#goto-err').textContent,
+            fits: r.left >= 0 && r.right <= innerWidth && d.scrollWidth <= d.clientWidth,
+            at: location.search,
+          };
+        });
+      await after("'");
+      const asked = await prompt();
+      await page.keyboard.type('77');
+      await page.keyboard.press('Enter');
+      const missing = await prompt();
+      await shot('window-prompt');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.keyboard.press('Escape');
+      const left = await prompt();
+      await after("'");
+      const narrow = await prompt();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.keyboard.type(String(manyN));
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(200);
+      const there = await prompt();
+      return {
+        passed:
+          asked.open && asked.focus === 'goto-n' && asked.value === '' && asked.err === '' && asked.fits &&
+          missing.open && missing.err === `No window 77 in ${s}.` && missing.at === `?s=${s}&w=1` &&
+          !left.open && left.at === `?s=${s}&w=1` &&
+          narrow.open && narrow.fits && narrow.value === '' && narrow.err === '' &&
+          manyN > 9 && !there.open && there.at === `?s=${s}&w=${manyN}`,
+        evidence: JSON.stringify({ asked, missing, left, narrow, there }),
       };
     },
   );
@@ -6245,7 +6400,7 @@ async (page) => {
           const chat = await (await pageFetch(`/api/s/${x}/chat`, { cache: 'no-store' })).json();
           return chat.entries.filter((e) => e.kind === 'close').at(-1) ?? null;
         }, s);
-        // Window 0, its last real one (it may show 9 changes, kept from an earlier check).
+        // Window 0, its issue and its last real one (it may show 9 changes, kept from an earlier check).
         await page.keyboard.press('Control+b');
         await page.keyboard.press('0');
         await page.waitForTimeout(300);

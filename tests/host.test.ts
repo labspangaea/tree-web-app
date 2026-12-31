@@ -180,7 +180,7 @@ describe('GitHub', () => {
     expect(run.steps.filter((x) => !x.ok)).toEqual([]);
     expect(run.output).toMatchObject({ notes: 101, assets: { saved: 1, failed: [] } });
     expect(asked).toEqual([`${SIGNED}&b=1`]);
-    const pane = readFileSync(join(root, 'hub/0-issue/1-issue.md'), 'utf8');
+    const pane = readFileSync(join(root, 'hub/1-issue/1-issue.md'), 'utf8');
     expect(pane).toMatch(/!\[the table\]\(\/api\/s\/hub\/asset\/[a-z2-7]{52}\.png\)/);
     expect(pane).toContain('c100');
     expect(pane).toContain('**@?**'); // a deleted account

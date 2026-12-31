@@ -217,7 +217,7 @@ describe('an approval that expired, asked again', () => {
   const askFor = (body: object) => agent(`/api/s/${S}/asks`, { key: newSecret(), ...body });
   const ended = async (id: string) =>
     field(await agent(`/api/s/${S}/asks/${id}?wait=10`), 'result');
-  const NOTE = { action: 'comment', title: 'Post the note', detail: '', pins: ['1.note'] };
+  const NOTE = { action: 'comment', title: 'Post the note', detail: '', pins: ['2.note'] };
   const expired = async () => {
     const id = String(field(await askFor({ ...NOTE, minutes: 0.001 }), 'ask'));
     expect(await ended(id)).toMatchObject({ ask: id, answer: 'expired' });
@@ -264,10 +264,10 @@ describe('an approval that expired, asked again', () => {
     await note('The fix is on dev, with one more change.');
     const said = await again(pane);
     expect(said.status).toBe(409);
-    expect(await said.text()).toContain('pane 1.note changed');
+    expect(await said.text()).toContain('pane 2.note changed');
     const byAgent = await refusal(askFor({ again: pane }));
     expect(byAgent.exit).toBe(1);
-    expect(byAgent.message).toContain('pane 1.note changed');
+    expect(byAgent.message).toContain('pane 2.note changed');
 
     const commit = await expired();
     write(repo, { 'src/b.ts': 'export {};\n' });
@@ -287,8 +287,8 @@ describe('an approval that expired, asked again', () => {
     const { pins } = record(old) as unknown as { pins: Parameters<typeof openAsk>[2]['same'] };
     await note('As it is now.');
     const how = { action: 'comment', title: 'Post the note', detail: 'x', minutes: 0.01 };
-    const repeat = { ...how, pins: ['1.note'], same: pins };
-    await expect(openAsk(root, S, repeat)).rejects.toThrow('pane 1.note changed');
+    const repeat = { ...how, pins: ['2.note'], same: pins };
+    await expect(openAsk(root, S, repeat)).rejects.toThrow('pane 2.note changed');
     expect(askIds().filter((x) => record(x).state === 'pending')).toEqual([]);
   });
 

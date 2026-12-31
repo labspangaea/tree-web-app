@@ -35,7 +35,7 @@ const asks = join(root, S, 'asks');
 
 beforeAll(async () => {
   await start(S);
-  await splitWindow(root, S, 0, 'note', 'md', 'The comment.\n');
+  await splitWindow(root, S, 1, 'note', 'md', 'The comment.\n');
   mkdirSync(asks);
   storePasskey(root, key, origin);
   await app.up();
@@ -64,7 +64,7 @@ async function approve(id: string, by = key) {
   const assertion = await by.sign(String(field(asked.body, 'challenge')), origin);
   return page(`${id}/answer`, { answer: 'approve', assertion });
 }
-const SPEC = { action: 'comment', title: 'Post it', detail: '', pins: ['0.note'] };
+const SPEC = { action: 'comment', title: 'Post it', detail: '', pins: ['1.note'] };
 /** An ask of `body` with a key of its own: its id. */
 const askedAs = async (body: object) =>
   String(field(await agent('asks', { key: newSecret(), ...body }), 'ask'));
@@ -128,7 +128,7 @@ it.each([
       chmodSync(copy, 0o644);
       writeFileSync(copy, 'Another comment.');
     },
-    'the pinned copy of 0.note changed',
+    'the pinned copy of 1.note changed',
   ],
 ])('is invalid when somebody edits %s while it waits', async (_what, change, reason) => {
   const id = await asked();
@@ -277,8 +277,8 @@ it('asks nothing new once tw do has begun with the approval, which stays as it i
 });
 
 it('asks nothing new once a final was made from the approval, which makes the same one again', async () => {
-  await splitWindow(root, S, 0, 'mr-app', 'md', '## What\n\nTotals are right again.\n');
-  const spec = { action: 'mr', title: 'Open it', detail: '', pins: ['0.mr-app'] };
+  await splitWindow(root, S, 1, 'mr-app', 'md', '## What\n\nTotals are right again.\n');
+  const spec = { action: 'mr', title: 'Open it', detail: '', pins: ['1.mr-app'] };
   const { ask: id } = (await agent('asks', { key: newSecret(), ...spec })) as { ask: string };
   expect((await approve(id)).status).toBe(200);
   const final = () => agent('act', { do: 'mr-final', repo: 'app', ask: id, uploads: {} });
@@ -560,7 +560,7 @@ it('takes no word of the agent for the steps', async () => {
 
 /** Lesson `id`, whose text is in pane `0.<id>`: the user said File it to `read`. */
 async function accepted(id: string, text: string, read?: string) {
-  const { pane } = await splitWindow(root, S, 0, id, 'md', text);
+  const { pane } = await splitWindow(root, S, 1, id, 'md', text);
   const said = { state: 'accepted', at: AT, seen: 1, s: S, q: 'q9', pane };
   const digest = letterDigest(read ?? readFileSync(join(root, S, pane), 'utf8'));
   const lessons = [{ id, ...said, digest }];
@@ -573,7 +573,7 @@ it('files a lesson with exactly the text the user read, asked in its own session
   const asks = await askLesson({ key: newSecret(), lesson: 'l-one' });
   expect(asks).toMatchObject({ s: S });
   const id = String(field(asks, 'ask'));
-  expect(record(id).pins).toMatchObject([{ pane: '0.l-one' }]);
+  expect(record(id).pins).toMatchObject([{ pane: '1.l-one' }]);
   expect((await approve(id)).status).toBe(200);
   const result = await ended(id);
   expect(result).toMatchObject({ ask: id, action: 'other', answer: 'approve' });

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bun:test';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { progressHint, progressLine, progressList, readProgress, withItem } from '../app/progress';
 import type { ProgressItem } from '../shared/wire';
-import { brief, setProgress } from '../app/tw';
+import { brief, newWindow, setProgress, splitWindow } from '../app/tw';
 import { field } from '../shared/narrow';
 import { addStep, askApp, follow, refusal, runStep } from './door.suite';
 import { stubbed } from './stubbed';
@@ -32,6 +32,7 @@ const text = async (s: string, what: 'progress' | 'brief') =>
 const items = (s: string) => readProgress(root, s);
 interface Win {
   id: string;
+  n: number;
   name: string;
   virtual?: true;
   items?: ProgressItem[];
@@ -169,13 +170,38 @@ describe('the windows every session has', () => {
   it('progress and runs are there before anything ran, and the first run makes that window', async () => {
     const before = await windows('p-3');
     expect(before.map((w) => w.name)).toEqual(['progress', 'issue', 'runs', 'changes']);
-    expect(before[2]).toMatchObject({ id: '1-runs', virtual: true });
+    expect(before[2]).toMatchObject({ id: '2-runs', virtual: true });
     expect(before[0]?.items).toEqual([]);
     await addStep(root, 'p-3', 'app:hello=echo hello');
     await runStep(root, 'p-3', 'hello');
     const after = await windows('p-3');
-    expect(after.map((w) => w.id)).toEqual(['progress', '0-issue', '1-runs', '9-changes']);
+    expect(after.map((w) => w.id)).toEqual(['progress', '1-issue', '2-runs', '9-changes']);
     expect(after[2]).not.toHaveProperty('virtual');
+  });
+
+  it('progress is window 0, which no pane goes into; the issue is 1', async () => {
+    expect((await windows('p-3')).map((w) => w.n)).toEqual([0, 1, 2, 9]);
+    expect(brief(root, 'p-3')).toContain('windows: 1-issue: issue (md) · 2-runs');
+    await expect(splitWindow(root, 'p-3', 0, 'x', 'md', '# x\n')).rejects.toThrow(
+      'window 0 of session p-3 is progress, which takes no panes',
+    );
+  });
+
+  it('a session whose issue is window 0 keeps its numbers, and progress has none', async () => {
+    const ids = async () => (await windows('p-4')).map((w) => `${String(w.n)} ${w.id}`);
+    await start('p-4');
+    renameSync(join(root, 'p-4', '1-issue'), join(root, 'p-4', '0-issue')); // as it was made before
+    expect(await ids()).toEqual(['-1 progress', '0 0-issue', '1 1-runs', '9 9-changes']);
+    expect(newWindow(root, 'p-4', 'plan')).toEqual({ id: '1-plan', n: 1 });
+    await start('p-4'); // collected again
+    const kept = ['-1 progress', '0 0-issue', '1 1-plan', '2 2-runs', '9 9-changes'];
+    expect(await ids()).toEqual(kept);
+    expect(brief(root, 'p-4')).toContain('windows: 0-issue: issue (md) · 1-plan');
+    // Its issue window killed: window 1 still says how it is numbered.
+    rmSync(join(root, 'p-4', '0-issue'), { recursive: true });
+    expect(await ids()).toEqual(kept.filter((w) => w !== '0 0-issue'));
+    await start('p-4');
+    expect(await ids()).toEqual(kept);
   });
 
   it('a file that is no list reads as an empty one', () => {

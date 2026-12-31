@@ -114,10 +114,10 @@ it('a refresh keeps the panes the user put beside the issue, and drops only an i
       steps: {},
     });
   await issue(7, 8);
-  await splitWindow(root, 'keep', 0, 'findings', 'md', 'mine');
-  await splitWindow(root, 'keep', 0, 'app-9', 'md', 'mine too');
+  await splitWindow(root, 'keep', 1, 'findings', 'md', 'mine');
+  await splitWindow(root, 'keep', 1, 'app-9', 'md', 'mine too');
   expect((await issue(7)).ok).toBe(true);
   expect((await issue(8, 7)).ok).toBe(true);
-  const names = readdirSync(join(root, 'keep/0-issue')).map((f) => f.replace(/^\d+-/, ''));
+  const names = readdirSync(join(root, 'keep/1-issue')).map((f) => f.replace(/^\d+-/, ''));
   expect(names.sort()).toEqual(['app-7.md', 'app-8.md', 'app-9.md', 'findings.md']);
 });

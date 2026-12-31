@@ -699,7 +699,7 @@ interface WindowEl extends HTMLDivElement {
   rowHandles: HTMLElement[];
   sizes: PaneSizes;
 }
-/** A way ^B ← ↓ ↑ → (or h j k l) moves to another pane (see "active pane, picker and zoom"). */
+/** A way ^B ← ↓ ↑ → moves to another pane (see "active pane, picker and zoom"). */
 type PaneDir = 'left' | 'right' | 'up' | 'down';
 /** What the kill prompt asks about (askKill): a pane or window (`whole`: the window goes), or a session. */
 type Killing =
@@ -905,6 +905,8 @@ interface PageState {
   panes: Map<string, Pane>;
   active: string | null;
   leftAt: Map<string, number>;
+  lastWindow: Map<string, string>;
+  lastSession: string | null;
   numbers: boolean;
   /** null, 'window' (chat hidden), or a pane path (that pane alone). */
   zoom: string | null;
@@ -1274,7 +1276,7 @@ const LEAVE_SHARE = 0.75;
 /** When the old content goes even if its fade never ends (a timeline the browser throttles). */
 const DROP_AFTER_MS = 400;
 const CHANGES = '9-changes';
-/** The progress window: the first tab, without a number (^B t). */
+/** The progress window: the first tab (^B t). Window 0, or without a number in an older session. */
 const PROGRESS_ID = 'progress';
 /** A window the page draws itself: no panes to lay out. */
 const isDrawn = (w: string | null) => w === CHANGES || w === PROGRESS_ID;
@@ -1417,7 +1419,7 @@ const guardingEl = (text: string, since: string) => [
 /** What each chain and step does, for its tooltip on a run card. */
 const CHAIN_HELP = {
   collect:
-    'Collects the issue: pins each repo, fetches the issue and its notes, checks them, writes window 0.',
+    'Collects the issue: pins each repo, fetches the issue and its notes, checks them, writes the issue window.',
   tree: 'Checks a tree.json against the code at the pinned commit and draws it.',
   decide:
     'Applies your answer to a ❓: its option’s changes go into the tree, which is drawn again.',
@@ -1433,7 +1435,7 @@ const STEP_HELP: Record<string, string> = {
   'collect:issue': 'Fetches the issue and its comments from GitLab (glab) or GitHub (gh).',
   'collect:guard':
     'Checks the title, the description and each note for prompt injection, and redacts secrets and personal data, before Claude reads them.',
-  'collect:pane': 'Writes the issue as markdown into window 0.',
+  'collect:pane': 'Writes the issue as markdown into the issue window.',
   'tree:parse': 'Reads the tree.json Claude wrote.',
   'tree:validate':
     'Checks the schema, and that every code location matches exactly one line at the pinned commit.',
@@ -2023,6 +2025,8 @@ const state: PageState = {
   panes: new Map(), // pane path → pane record
   active: null, // the active pane: ^B o, ^B z, and the one shown when narrow
   leftAt: new Map(), // pane path → when it was last left: ^B ; and a tie of ^B ← → ↑ ↓ take the latest
+  lastWindow: new Map(), // session → the window you were in before the one it shows: ^B l
+  lastSession: null, // the session you were in before this one: ^B L
   numbers: false, // ^B q: the panes' numbers show, and typing one goes to that pane
   zoom: null, // null | 'window' (chat hidden) | a pane path (that pane alone, chat hidden)
   chatNext: 0,
@@ -2685,6 +2689,7 @@ async function openSession(
   s: string | null,
   opts: { history?: 'push' | 'replace'; w?: string | number | null } = {},
 ) {
+  if (current() && s !== state.s) state.lastSession = state.s;
   resetSession();
   state.s = s;
   const gen = state.gen;
@@ -2904,6 +2909,9 @@ function markActivity(w: string, level?: Level | null) {
 function showWindow(w: string | null, opts: { history?: 'push' | 'replace' } = {}) {
   if (!w || !windowInfo(w)) return;
   if (state.zoom && state.zoom !== 'window') state.zoom = null;
+  // Null as a session opens: the window you left it on then is the one the browser keeps for it.
+  const from = state.w ?? store.get(`window:${state.s}`, isString) ?? null;
+  if (from !== w && windowInfo(from)) state.lastWindow.set(state.s!, from!);
   state.w = w;
   state.activity.delete(w);
   state.levels.delete(w);
@@ -2986,7 +2994,7 @@ function loadWindows() {
 // ---- progress -----------------------------------------------------------------------------------
 // The first window of every session, drawn from what the server has: the items of `tw progress` (they
 // come with the window list), the runs, and what waits on you. Top first: what is being done now and
-// for how long, whether something waits for you, what is next; then every item, and the last runs.
+// since when, whether something waits for you, what is next; then every item, and the last runs.
 
 const NOTHING_RAN = 'Nothing has run yet.';
 const RUNS_HERE = 'The log of each step shows here once it runs.';
@@ -2998,6 +3006,17 @@ const doneOf = (items: ProgressItem[]) =>
   `${items.filter((x) => x.status === PROGRESS.DONE).length}/${items.length}`;
 const agoEl = (iso: string) =>
   h('time', { datetime: iso, title: new Date(iso).toLocaleString(), 'data-ago': iso }, ago(iso));
+
+/** When an item started: RFC 3339, in this computer's time zone, to the second. */
+function startedEl(iso: string) {
+  const d = new Date(iso);
+  const offset = -d.getTimezoneOffset();
+  const utc = (ms: number) => new Date(ms).toISOString();
+  const local = utc(d.getTime() + offset * MS_PER_MINUTE).replace(/\..*/, '');
+  const [, hhmm = ''] = /T(..:..)/.exec(utc(Math.abs(offset) * MS_PER_MINUTE)) ?? [];
+  const at = `${local}${offset < 0 ? '-' : '+'}${hhmm}`;
+  return h('time', { datetime: at }, at);
+}
 
 /** A run's name: its step, or its chain. */
 const runName = (run: Run) => (run.chain === 'run' && run.input?.step) || run.chain;
@@ -3036,7 +3055,7 @@ function runRow(run: Run) {
 function itemRow(x: ProgressItem) {
   const when =
     x.status === PROGRESS.DOING && x.started
-      ? ['started ', agoEl(x.started)]
+      ? ['started ', startedEl(x.started)]
       : x.status === PROGRESS.DONE && x.ended
         ? ['done ', agoEl(x.ended)]
         : ['to do'];
@@ -3059,7 +3078,7 @@ function nowLines(items: ProgressItem[], running: Run[]): Node[] {
         'p',
         {},
         h('strong', {}, x.item),
-        x.started ? h('span', { class: 'pg-when' }, ' started ', agoEl(x.started)) : null,
+        x.started ? h('span', { class: 'pg-when' }, ' started ', startedEl(x.started)) : null,
         x.note ? h('span', { class: 'pg-note' }, x.note) : null,
       ),
     ),
@@ -4165,16 +4184,12 @@ function goToPane(path: string, block: ScrollLogicalPosition = 'nearest') {
   state.panes.get(path)?.el.scrollIntoView({ block });
 }
 
-/** ^B ← ↓ ↑ → and, as in vim, ^B h j k l. */
+/** ^B ← ↓ ↑ →. */
 const PANE_KEYS = new Map<string, PaneDir>([
   ['ArrowLeft', 'left'],
   ['ArrowDown', 'down'],
   ['ArrowUp', 'up'],
   ['ArrowRight', 'right'],
-  ['h', 'left'],
-  ['j', 'down'],
-  ['k', 'up'],
-  ['l', 'right'],
 ]);
 
 /**
@@ -9649,11 +9664,47 @@ function arm(on: boolean) {
   document.body.toggleAttribute('data-armed', on);
 }
 
+/** ^B L, as tmux's switch-client -l: the session you were in before, if it is still open. */
+function lastSession() {
+  const last = state.sessions.find((x) => x.id === state.lastSession);
+  if (last && last.id !== state.s) openSession(last.id, { history: 'push' });
+}
+
+/** Shows window number `n`; false when there is none. */
+function toWindow(n: string) {
+  const w = state.windows.find((x) => String(x.n) === n);
+  if (w) showWindow(w.id);
+  return !!w;
+}
+
+// ^B ', as tmux: asks for a window's number, for 10 and up. One that isn't there is said in the
+// prompt, which stays.
+const gotoDlg = $<HTMLDialogElement>('#goto')!;
+const gotoN = $<HTMLInputElement>('#goto-n')!;
+const gotoErr = $('#goto-err')!;
+function askWindow() {
+  if (!state.windows.length) return;
+  gotoN.value = '';
+  gotoErr.hidden = true;
+  gotoDlg.showModal();
+  placeOver(gotoDlg, $('#stage'));
+}
+$('#goto-no')!.addEventListener('click', () => gotoDlg.close());
+$('#goto-form')!.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const n = gotoN.value.trim();
+  if (toWindow(n)) return gotoDlg.close();
+  gotoErr.textContent = `No window ${n} in ${state.s}.`;
+  gotoErr.hidden = false;
+  gotoN.select();
+});
+
 function prefixed(key: string) {
-  if (/^[0-9]$/.test(key)) {
-    const w = state.windows.find((x) => x.n === Number(key));
-    if (w) showWindow(w.id);
-  } else if (key === 'n') stepWindow(1);
+  if (/^[0-9]$/.test(key)) toWindow(key);
+  else if (key === "'") askWindow();
+  else if (key === 'l') showWindow(state.lastWindow.get(state.s ?? '') ?? null);
+  else if (key === 'L') lastSession();
+  else if (key === 'n') stepWindow(1);
   else if (key === 'p') stepWindow(-1);
   else if (key === '(') stepSession(-1);
   else if (key === ')') stepSession(1);

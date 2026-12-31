@@ -508,8 +508,11 @@ const CHANGES_WINDOW = {
   virtual: true,
   panes: [],
 };
-/** The progress window, on every session: drawn by the page from `<s>/progress.json` and the runs. */
-const PROGRESS_WINDOW = { id: 'progress', n: -1, name: 'progress', virtual: true, panes: [] };
+/**
+ * The progress window, on every session: drawn by the page from `<s>/progress.json` and the runs.
+ * Window 0; without a number (-1) in a session numbered before that (`issueFirst`).
+ */
+const PROGRESS_WINDOW = { id: 'progress', n: 0, name: 'progress', virtual: true, panes: [] };
 /** Where the runs' logs go. */
 const RUNS_WINDOW = 'runs';
 const DIFF_OPTIONS = ['--no-color', '--no-ext-diff', '--no-textconv'];
@@ -1292,9 +1295,24 @@ const stamp = (st: { mtimeMs: number; size: number }) => ({
   size: st.size,
 });
 
+/**
+ * Whether session `s` keeps the numbers from before progress was window 0: the issue is 0 and the
+ * first window after it 1. Its windows say so: elsewhere no folder is 0, and 1 is the issue's.
+ */
+const issueFirst = (windows: readonly WindowDir[]) =>
+  windows.some((w) => w.n === 0 || (w.n === 1 && w.name !== ISSUE));
+
+/** The window with the issue's texts: the one that is there, else as the session's numbers go. */
+function issueWindow(root: string, s: string): string {
+  const all = windowDirs(root, s);
+  return all.find((w) => w.name === ISSUE)?.id ?? `${issueFirst(all) ? '0' : '1'}-${ISSUE}`;
+}
+
 function windowAt(root: string, s: string, n: number): string {
   const all = windowDirs(root, s);
   const w = all.find((d) => d.n === n);
+  if (!w && n === PROGRESS_WINDOW.n && !issueFirst(all))
+    throw new UsageError(`window 0 of session ${s} is progress, which takes no panes`);
   if (!w) {
     const known = all.map((d) => d.id).join(', ') || 'none';
     throw new UsageError(`no window ${String(n)} in session ${s} (windows: ${known})`);
@@ -1467,7 +1485,7 @@ interface RepoSpec {
 interface CollectSpec {
   /**
    * `<repo>#<iid>`, the repo being one of `repos`; or several, for issues that share one fix
-   * (#21–#23): each gets its own pane in window 0.
+   * (#21–#23): each gets its own pane in the issue window.
    */
   issue: string[];
   repos: RepoSpec[];
@@ -1479,8 +1497,8 @@ interface CollectSpec {
 
 // ---- session images -------------------------------------------------------------------------
 
-/** The window with an issue's texts. */
-const ISSUE_WINDOW = '0-issue';
+/** The name of the window with an issue's texts (`issueWindow`). */
+const ISSUE = 'issue';
 /** At most this many images per collect. */
 const MAX_ISSUE_IMAGES = 20;
 const IMAGE_TYPES = {
@@ -1673,7 +1691,7 @@ const sessionAt = (root: string, s: string) =>
  * Starts the `collect` chain for the agent part (`tw new-session`): checks the call and pins each
  * repo's sha. The agent part then reads each issue and its non-system notes with gh or glab. Every
  * title, description and note is guarded here (into the agent: other people write them); the images
- * that are left come into the session (`assets`); then one pane per issue in window 0
+ * that are left come into the session (`assets`); then one pane per issue in the issue window
  * (`1-issue.md` for one issue, `<n>-<repo>-<iid>.md` for several), where a held part is a link to its
  * host, and `session.json`. Output: `{title, labels, notes, repos: [{name, sha, on_remote}], pane,
  * assets: {saved, failed}, guard: {run, checked, held: [{part, held}]}}` for the first issue (notes:
@@ -1719,7 +1737,8 @@ async function startCollect(
   const id = runId();
   heard.set(id, Date.now());
   const input = { issue: refs, repos: specs, steps, ...more };
-  const begun = begin(root, s, id, CHAIN.COLLECT, input, ISSUE_WINDOW, { pid });
+  const pane = issueWindow(root, s);
+  const begun = begin(root, s, id, CHAIN.COLLECT, input, pane, { pid });
   const pinned = await goOn(
     begun,
     pipe<unknown>().then('pin', () => specs.map((r) => pin(r, hosts))),
@@ -1727,13 +1746,13 @@ async function startCollect(
   const { output: repos, steps: done } = pinned;
   if (!repos) {
     finish(root, s, pinned);
-    return { run: id, pane: ISSUE_WINDOW };
+    return { run: id, pane };
   }
   const collect = { repos, issues, steps, ...more, ...(closedBefore && { closedBefore }), done };
   keep(root, s, id, { seq: 0, collect });
   return {
     run: id,
-    pane: ISSUE_WINDOW,
+    pane,
     issues: issues.map(({ repo, iid }) => {
       const { web, host } = repoOf(collect, repo);
       return { web, ...(host && { host }), iid };
@@ -2025,16 +2044,17 @@ function writeCollected(
           )
         : undefined;
     if (list) writeAtomic(join(root, s, PROGRESS_FILE), json(list));
-    mkdirSync(join(root, s, ISSUE_WINDOW), { recursive: true });
+    const window = issueWindow(root, s);
+    mkdirSync(join(root, s, window), { recursive: true });
     // The pane of an issue no longer in the session goes; what else is there is the user's.
     const names0 = new Set(shown.map((x) => x.name));
     const were = new Set(old?.issues?.map((x) => `${x.repo}-${String(x.iid)}`) ?? ['issue']);
-    for (const p of panesOf(root, s, ISSUE_WINDOW)) {
+    for (const p of panesOf(root, s, window)) {
       if (p.kind === PANE_KIND.MD && were.has(p.name) && !names0.has(p.name))
         rmSync(join(root, s, p.path), { force: true });
     }
     const panes = shown.map(({ ref, repo, issue, notes, name }) => {
-      const slot = paneSlot(root, s, ISSUE_WINDOW, name, 'md');
+      const slot = paneSlot(root, s, window, name, 'md');
       putPane(root, s, slot, issueMarkdown(ref, issue, notes, repo.web));
       return slot.path;
     });
@@ -2083,9 +2103,9 @@ function routeOf(
 
 // ---- windows, panes and the tree chain ------------------------------------------------------
 
-/** The number the next new window gets (never 9). */
+/** The number the next new window gets: after the issue's, and never 9. */
 function nextNumber(windows: readonly WindowDir[]): number {
-  const next = Math.max(-1, ...windows.map((w) => w.n)) + 1;
+  const next = Math.max(issueFirst(windows) ? 0 : 1, ...windows.map((w) => w.n)) + 1;
   return next === CHANGES_WINDOW.n ? next + 1 : next;
 }
 
@@ -10023,7 +10043,11 @@ export function startServer(opts: {
           const runs = windows.some((w) => w.name === RUNS_WINDOW)
             ? []
             : [{ id: `${String(n)}-runs`, n, name: RUNS_WINDOW, virtual: true, panes: [] }];
-          const progress = { ...PROGRESS_WINDOW, items: readProgress(root, s) };
+          const progress = {
+            ...PROGRESS_WINDOW,
+            ...(issueFirst(windows) ? { n: -1 } : {}),
+            items: readProgress(root, s),
+          };
           return respond(HTTP.OK, [progress, ...windows, ...runs, CHANGES_WINDOW]);
         },
       ];

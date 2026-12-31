@@ -111,7 +111,7 @@ describe('a page message while the judge is unavailable', () => {
     page = serve();
     const watch = watching(page, 'w-1');
     limit(4000);
-    const quote = { pane: '1-plan/1-flow.tree.json', node: 'a' };
+    const quote = { pane: '2-plan/1-flow.tree.json', node: 'a' };
     const first = await page.post('w-1', say('the first', { quote }));
     expect(first).toMatchObject({ ok: true, waiting: true });
     expect(first).not.toHaveProperty('held');
@@ -257,7 +257,7 @@ describe('a page message while the judge is unavailable', () => {
     await start('w-8');
     page = serve({ recheckMs: 300 });
     const watch = watching(page, 'w-8');
-    const quote = { pane: '1-plan/1-flow.tree.json', node: 'a' };
+    const quote = { pane: '2-plan/1-flow.tree.json', node: 'a' };
     const first = await page.post('w-8', say('NEVER-READ this', { quote }));
     expect(first).toMatchObject({ waiting: true });
     for (const t of ['two', 'three']) await page.post('w-8', say(t));
@@ -294,7 +294,7 @@ describe('a page message while the judge is unavailable', () => {
 });
 
 describe('an answer in words while the judge is unavailable', () => {
-  const pane = '1-questions/1-questions.tree.json';
+  const pane = '2-questions/1-questions.tree.json';
   const words = { kind: 'decision', pane, q: 'q1', other: 'neither, use blue' };
   const asked = async (s: string, recheckMs = 100) => {
     page?.server.stop();
@@ -353,7 +353,7 @@ describe('an answer in words while the judge is unavailable', () => {
         const { kind, q } = words;
         expect(await page.post(s, { kind, pane, q, option: 'b' })).toMatchObject({ ok: true });
       } else {
-        const decide = { do: 'decide', pane: '1.questions', q: 'q1', option: 'b' };
+        const decide = { do: 'decide', pane: '2.questions', q: 'q1', option: 'b' };
         expect(await askAt(page, `/api/s/${s}/act`, decide)).toMatchObject({ run: { ok: true } });
       }
       const watch = watching(page, s);
