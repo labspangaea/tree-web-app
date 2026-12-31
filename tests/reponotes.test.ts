@@ -41,7 +41,10 @@ const session = (s: string) =>
   JSON.parse(readFileSync(file(s), 'utf8')) as { repos: Repo[] } & Parameters<
     typeof changesFromGit
   >[0];
-/** Session `s` on the repos `at` (name → folder), as new-session would leave it. */
+/**
+ * Session `s` on the repos `at` (name → folder), as new-session would leave it, once the app has seen it:
+ * it keeps a session in memory until it notices that the file changed.
+ */
 const on = async (s: string, at: Record<string, string>) => {
   await start(s);
   const was = session(s);
@@ -54,6 +57,11 @@ const on = async (s: string, at: Record<string, string>) => {
     sha: git(path, 'rev-parse', 'HEAD'),
   }));
   writeFileSync(file(s), JSON.stringify({ ...was, repos }));
+  const seen = async () => {
+    const all = (await page.get('sessions')) as { id: string; repos: Repo[] }[];
+    return all.find((x) => x.id === s)?.repos[0]?.path === repos[0]?.path;
+  };
+  expect(await until(seen)).toBe(true);
 };
 interface List {
   files: { repo: string; path: string }[];
