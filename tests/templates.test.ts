@@ -236,7 +236,7 @@ describe('a session with a template', () => {
   });
 
   it('while a window is worked on, the brief has it and the one after it', async () => {
-    mkdirSync(join(root, 't-1', '1-timeline'));
+    mkdirSync(join(root, 't-1', '2-timeline'));
     const text = brief(root, 't-1');
     expect(text).toContain('\n  now: window timeline: ');
     expect(text).toContain('\n  next: window evidence: ');

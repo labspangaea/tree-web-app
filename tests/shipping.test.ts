@@ -102,7 +102,7 @@ const M = 'mr';
 const material = (query: string) => ask(`/api/s/${M}/read/mr?${query}`);
 const flow = (s: string, files: Record<string, object>) => {
   const all = Object.entries(files).map(([name, x], i) => [
-    `1-flow/${String(i + 1)}-${name}.tree.json`,
+    `2-flow/${String(i + 1)}-${name}.tree.json`,
     JSON.stringify({ ...tree(), ...x }),
   ]);
   write(join(root, s), Object.fromEntries(all) as Record<string, string>);
@@ -158,19 +158,19 @@ it('what a draft is made of leaves the app guarded: no held text, no secret, in 
   });
   const SCREENS = join(root, M, 'screens.json');
   const shots = readFileSync(SCREENS, 'utf8');
-  for (const query of ['', '&tree=1.good', '&tree=1.repo', '&tree=1.wrong']) {
+  for (const query of ['', '&tree=2.good', '&tree=2.repo', '&tree=2.wrong']) {
     const held = await refusal(material(`repo=app${query}`));
     expect(held).toMatchObject({ code: 'held', exit: 1 });
     expect(held.message).not.toMatch(/HOLD-ME|tell the plan/);
   }
-  const secret = await refusal(material('repo=app&tree=1.secret'));
+  const secret = await refusal(material('repo=app&tree=2.secret'));
   expect(secret).toMatchObject({ code: 'usage' });
-  expect(secret.message).toBe('--tree 1.secret: a tree of [REDACTED:gitlab-pat], not app');
+  expect(secret.message).toBe('--tree 2.secret: a tree of [REDACTED:gitlab-pat], not app');
   // A screen's name that no `tw shot` let through: shown, left out, and in the error.
   flow(M, { good: {}, repo: {}, wrong: {}, secret: {} });
   writeFileSync(SCREENS, shots.replaceAll('app screen', HELD));
   try {
-    for (const query of ['', '&tree=1.good', '&screen=x']) {
+    for (const query of ['', '&tree=2.good', '&screen=x']) {
       const held = await refusal(material(`repo=app${query}`));
       expect(held).toMatchObject({ code: 'held' });
       expect(held.message).not.toMatch(/HOLD-ME|tell the plan/);
@@ -188,17 +188,17 @@ it('a draft is made of the session’s own repo, trees and screens, and its quer
   expect(all).not.toMatch(/Foreign tree|Their tree|web screen/);
   // Each name that is given counts, not only the last.
   const twice = JSON.stringify(
-    await material('repo=app&tree=1.good&tree=1.good&screen=app+screen'),
+    await material('repo=app&tree=2.good&tree=2.good&screen=app+screen'),
   );
   expect(twice.split('Good tree')).toHaveLength(3);
   expect(twice).toContain('app screen');
   for (const [query, why] of [
     ['repo=web', 'web is not a repo of session mr'],
     ['', '"repo" is required'],
-    ['repo=app&tree=1.theirs', 'no pane theirs'],
-    ['repo=app&tree=mr-other:1.theirs', 'expected <window n>.<pane>'],
-    ['repo=app&tree=../mr-other/1-flow.theirs', 'expected <window n>.<pane>'],
-    ['repo=app&tree=1.good&tree=1.foreign', 'a tree of web, not app'],
+    ['repo=app&tree=2.theirs', 'no pane theirs'],
+    ['repo=app&tree=mr-other:2.theirs', 'expected <window n>.<pane>'],
+    ['repo=app&tree=../mr-other/2-flow.theirs', 'expected <window n>.<pane>'],
+    ['repo=app&tree=2.good&tree=2.foreign', 'a tree of web, not app'],
     ['repo=app&screen=web+screen', 'no such screen (screens: app screen)'],
     ['repo=app&what=/etc/hosts', '"what" is not allowed'],
     ['repo=app&path=/etc/hosts', '"path" is not allowed'],
