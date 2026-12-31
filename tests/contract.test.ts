@@ -71,10 +71,10 @@ describe('the versions', () => {
 
   it('says which of the two to update', () => {
     expect(contractMisfit(['1.1'], ['1.2'])).toBe(
-      "tree-web's app speaks 1.1, this plugin needs 1.2: update the app, then run tw down and tw up",
+      "tree-web's app speaks 1.1, this plugin needs 1.2: run tw down, then tw up, which starts the right one",
     );
-    expect(contractMisfit(['1.0'], ['2.0'])).toContain('update the app');
-    expect(contractMisfit(['1.1', '2.0'], ['1.2'])).toContain('update the app');
+    expect(contractMisfit(['1.0'], ['2.0'])).toContain('run tw down, then tw up');
+    expect(contractMisfit(['1.1', '2.0'], ['1.2'])).toContain('run tw down, then tw up');
     expect(contractMisfit(['2.0'], ['1.0'])).toBe(
       "tree-web's app speaks 2.0, this plugin speaks 1.0: update the plugin: /plugin update tree-web",
     );

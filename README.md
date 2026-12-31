@@ -10,6 +10,48 @@ the approvals. It listens on `localhost`; other devices reach it only after you 
 Its usual client is the **tree-web plugin for Claude Code**. The plugin has the command `tw`, runs the
 steps and talks to this app over HTTP. Without a client the page works, but it has nothing to show.
 
+## How the parts fit together
+
+```
+ +---------------------------+            +----------------------------------+
+ | YOU                       |            | YOUR AGENT  (Claude Code, ...)   |
+ | browser, or paired phone  |            | prepares input, explains output  |
+ +-------------+-------------+            +----------------+-----------------+
+               |                                           | tree.json, step
+               |                                           | names, issue refs
+               |                                           v
+               |                          +----------------------------------+
+               |                          | PLUGIN  tree-web                 |
+               |                          |   skills  what the agent does    |
+               |                          |   hooks   questions go to page   |
+               | read, choose,            |   tw      the command:           |
+               | approve with             |     collect  run  ladder  deploy |
+               | a passkey                |     shot  mr  do  watch          |
+               |                          +------+--------------------+------+
+               |                                 |                    |
+               | http, localhost                 | http, 127.0.0.1    | sh, git,
+               | https for a phone               | signed, versioned  | gh, glab
+               v                                 v                    v
+ +---------------------------------------------------------+  +--------------+
+ | APP  tree-web-app                                       |  | YOUR REPOS   |
+ |   page       sessions, windows, panes, chat, bell       |<-| GITHUB       |
+ |   trees      check, draw, apply your decision           |  | GITLAB       |
+ |   approvals  what may be pushed or posted               |  | DEV SERVER   |
+ |   store      save, resume, forget                       |  +--------------+
+ |   guard      every text: secrets, rules, then a judge   |
+ +---------+-----------------------+----------------+------+
+           |                       |                |
+           v                       v                v
+ +-------------------+  +-------------------+  +-------------------+
+ | SESSION FILES     |  | STORE             |  | gitleaks          |
+ | ~/.cache/tree-web |  | a private git     |  | claude -p, the    |
+ |  /work, /personal |  | repo of yours     |  | only model asked  |
+ +-------------------+  +-------------------+  +-------------------+
+```
+
+This repo is the big box, the app. The plugin starts it when it is off, and asks it over HTTP with
+signed requests.
+
 ## Start it
 
 You need [bun](https://bun.sh) 1.3 or newer and git. There is no `bun install` to do: what the app
