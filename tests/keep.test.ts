@@ -510,6 +510,31 @@ describe('tw resume replaces only what a save has', () => {
     expect((await resume(b, 'x-1', app)).ok).toBe(false);
   });
 
+  it("the judge never reads tw's own checksum of a save or what it left out; a save.json it holds is named", async () => {
+    const { b, app } = await two();
+    const read: string[] = [];
+    const judge = (hold: RegExp): GuardDeps => ({
+      ...quiet,
+      judge: (req) => {
+        const items = req.items.map((i) => ({
+          id: i.id,
+          said: i.layers.map((l) => l.text).join(''),
+        }));
+        read.push(...items.map((i) => i.said));
+        return Promise.resolve(
+          items.map((i) => ({ id: i.id, breached: hold.test(i.said), verdicts: [] })),
+        );
+      },
+    });
+    const guard = judge(/"content"|a guard record/);
+    expect((await resume(b, 'x-1', app, { force: true, guard })).ok).toBe(true);
+    expect(read.filter((x) => x.includes('"left_out"'))).toHaveLength(1);
+    const run = await resume(b, 'x-1', app, { force: true, guard: judge(/"left_out"/) });
+    expect(run.steps.at(-1)?.note).toBe(
+      'the guard held save.json, which every restore needs: nothing restored',
+    );
+  });
+
   it('H5: a pane written while the resume reads the save keeps the folder', async () => {
     const { b, app } = await two();
     const run = await resume(b, 'x-1', app, {

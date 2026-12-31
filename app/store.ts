@@ -1414,6 +1414,9 @@ function readSave(dir: string): Save | undefined {
   return existsSync(file) ? parseSave(readFileSync(file, 'utf8')) : undefined;
 }
 
+const isHeldFile = (file: string) =>
+  existsSync(file) && readFileSync(file, 'utf8').startsWith(HELD_MARK);
+
 /** The save.json `text`; undefined when it does not read. */
 function parseSave(text: string): Save | undefined {
   try {
@@ -1611,6 +1614,8 @@ function restoreSteps<I>(root: string, s: string, start: Steps<I, RestoreInput>)
     .then('read', (input) => {
       checkSession(s);
       const save = readSave(input.src);
+      if (!save && isHeldFile(join(input.src, SAVE_FILE)))
+        throw new Error(`the guard held ${SAVE_FILE}, which every restore needs: nothing restored`);
       if (!save) throw new Error(`${input.src} is not a save (no readable ${SAVE_FILE})`);
       refuseOldSave(input.src);
       return {
@@ -4062,8 +4067,12 @@ async function pullSave(
     const saved = readSave(raw);
     const names = saved?.assets ?? [];
     const images = copyImages(join(base, ASSETS_DIR), join(tmp, ASSETS_DIR), names, save);
-    if (images.refused.length)
-      write(join(raw, SAVE_FILE), json({ ...saved, assets: images.copied }));
+    // A restore uses neither `content` nor `left_out`, so the guard need not read them: its judge has
+    // taken tw's own checksum for a hidden message, and the whole resume failed.
+    if (saved) {
+      const { content: _, ...used } = saved;
+      write(join(raw, SAVE_FILE), json({ ...used, left_out: [], assets: images.copied }));
+    }
     const { branch, pulled } = store;
     const notes = left
       ? [...store.notes, `${save} read from the store's git history`]
