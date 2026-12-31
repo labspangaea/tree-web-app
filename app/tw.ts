@@ -11737,6 +11737,10 @@ async function main(argv: string[]): Promise<number> {
 if (import.meta.main) {
   sayRunnable();
   try {
+    // The launcher starts bun in this folder: back to the user's.
+    const from = process.env.TW_FROM;
+    delete process.env.TW_FROM;
+    if (from) process.chdir(from);
     process.exitCode = await main(process.argv.slice(2));
   } catch (err) {
     console.error(message(err));
