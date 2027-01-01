@@ -1437,7 +1437,7 @@ async function askInGone(dir: string, what: 'question' | 'approval', s = 'ui-gon
 /** An approval that stays pending: the server holds it, so it is asked once that runs, and only once. */
 async function askOnceServed(dir: string, s: string): Promise<void> {
   const how = {
-    action: 'mr',
+    action: 'other',
     title: 'Push fix/issue-21 and open the MR into development',
     detail:
       'Push `fix/issue-21-order-detail-product-type` (2 commits) to origin, then open an MR into `development` with the text in window `ship`.',
