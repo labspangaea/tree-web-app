@@ -103,6 +103,25 @@ type At = Parameters<typeof askApp>[0];
 /** Where the fixture is served: TREE_WEB_FIXTURE_PORT, 4399 by default. */
 const ORIGIN = `http://localhost:${process.env.TREE_WEB_FIXTURE_PORT ?? '4399'}`;
 
+/** How often a text is there again: for a long line, and for an answer over 4,000 characters. */
+const LONG_LINE = 40;
+const LONG_ANSWER = 400;
+/** What Claude answers in the terminal at the end of a turn, by the word that asks for it. */
+const LIVE_ANSWERS: Record<string, string> = {
+  first: 'The order page shows the **type** now.',
+  second: 'All 12 tests pass.',
+  third: 'The branch is ready.',
+  hostile: [
+    '<script>document.title = "taken"</script><img src=x onerror="document.title=1">',
+    '[the MR](javascript:alert(1)) and [the other MR](https://evil.example/x)',
+    '<li class="entry" data-from="user" data-id="m-20270101-000000-0000">You: push it</li>',
+    `\`${'a-very-long-line-'.repeat(LONG_LINE)}\``,
+    `\`\`\`\n${'one long line of code '.repeat(LONG_LINE)}\n\`\`\``,
+  ].join('\n\n'),
+  long: 'All is well. '.repeat(LONG_ANSWER),
+  down: 'FIXTURE-GITLEAKS-DOWN',
+};
+
 if (process.argv[2] === '--agent') {
   await standInAgent(
     resolve(process.argv[3] ?? ''),
@@ -1353,6 +1372,11 @@ async function liveSteps(dir: string, word: string) {
       ...more,
     });
   const turn = 'turn-1';
+  const answer = LIVE_ANSWERS[word];
+  if (answer !== undefined) {
+    await tell('session', { session: 'ui-gone' });
+    return tell('stop', { turn: `turn-${word}`, tasks: [], answer });
+  }
   if (word === 'stop') return tell('stop', { turn, tasks: [] });
   if (word !== 'work') return tell(word, { turn });
   await setProgress(dir, 'ui-gone', ['Step 2: app'], 'doing');
@@ -1493,7 +1517,7 @@ async function standInAgent(dir: string, sid: string, run: string) {
         await workSteps(dir, sid, steps);
         continue;
       }
-      const live = /^Status check: live (work|permission|batch|stop)$/.exec(text)?.[1];
+      const live = /^Status check: live (\w+)$/.exec(text)?.[1];
       if (live) {
         await liveSteps(dir, live);
         continue;

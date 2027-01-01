@@ -2014,11 +2014,11 @@
         list-style: none;
         transition: background-color 120ms ease;
       }
-      .pin > summary::-webkit-details-marker {
+      :is(.pin, .copied, .line-fold) > summary::-webkit-details-marker {
         display: none;
       }
       /* The chevron: right when closed, down when open. */
-      .pin > summary::before {
+      :is(.pin, .copied, .line-fold) > summary::before {
         content: '';
         grid-row: 1 / span 2;
         width: 0.4rem;
@@ -2029,8 +2029,22 @@
         transform: rotate(-45deg);
         transition: transform var(--dur-press) var(--ease-out);
       }
-      .pin[open] > summary::before {
+      :is(.pin, .copied, .line-fold)[open] > summary::before {
         transform: rotate(45deg);
+      }
+      /* This one opens upward. */
+      .line-fold:not([open]) > summary::before {
+        transform: rotate(-135deg);
+      }
+      :is(.copied, .line-fold) > summary {
+        cursor: pointer;
+        list-style: none;
+      }
+      .copied > summary::before {
+        align-self: center;
+      }
+      .line-fold > summary::before {
+        display: block;
       }
       .pin[open] > summary {
         border-bottom: 1px solid var(--line);
@@ -2070,7 +2084,7 @@
       }
       @media (prefers-reduced-motion: reduce) {
         .pin > summary,
-        .pin > summary::before {
+        :is(.pin, .copied, .line-fold) > summary::before {
           transition: none;
         }
       }
@@ -2610,20 +2624,73 @@
         font: inherit;
       }
       /* The whole line takes the click, and shows the focus. */
-      .line-go::after {
+      .line-go::after,
+      .line-fold > summary::after {
         content: '';
         position: absolute;
         inset: 0;
       }
-      .line-go:focus-visible {
+      .line-go:focus-visible,
+      .line-fold > summary:focus-visible {
         outline: none;
       }
-      .line-go:focus-visible::after {
+      .line-go:focus-visible::after,
+      .line-fold > summary:focus-visible::after {
         outline: 2px solid var(--accent);
         outline-offset: -2px;
       }
       .line-hint {
         color: var(--muted);
+      }
+      /* What runs and what ended, unfolded upward over the work area. */
+      .line-fold {
+        margin-left: auto;
+      }
+      .line-list {
+        position: absolute;
+        z-index: 3;
+        bottom: 100%;
+        left: 0;
+        width: min(100%, 46rem);
+        max-height: 50dvh;
+        overflow-y: auto;
+        padding: var(--s3) var(--s4);
+        border: 1px solid var(--line-firm);
+        border-width: 1px 1px 0 0;
+        background: var(--surface);
+        color: var(--body);
+        white-space: normal;
+        overscroll-behavior: contain;
+      }
+      .line-list :is(p, h2, ul) {
+        margin: 0 0 var(--s2);
+        padding: 0;
+        font: inherit;
+      }
+      .line-list h2 {
+        color: var(--muted);
+      }
+      .line-list ul {
+        list-style: none;
+      }
+      .line-list ul:last-child {
+        margin-bottom: 0;
+      }
+      .line-list li {
+        display: flex;
+        gap: var(--s3);
+        padding: 2px 0;
+        color: var(--ink);
+      }
+      .line-list li > span {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .line-list time {
+        flex: none;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
       }
 
       /* ---------------------------------------------------------------- popovers */
@@ -4622,6 +4689,10 @@
       <span id="line-hint" class="line-hint" hidden>click opens it</span>
       <span class="line-time"></span>
       <span class="line-more"></span>
+      <details id="line-fold" class="line-fold" hidden>
+        <summary><span class="sr">What runs and what ended</span></summary>
+        <div id="line-list" class="line-list"></div>
+      </details>
     </footer>
     <span id="line-live" class="sr" role="status"></span>
 

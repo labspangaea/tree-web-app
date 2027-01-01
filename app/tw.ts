@@ -250,12 +250,13 @@ import {
   shellWord,
   type Priority,
 } from '../shared/verbs';
-import { imageStem } from './digest';
+import { imageStem, letterDigest } from './digest';
 import { imageKind, type ImageKind } from '../shared/images';
 import {
   JUDGE_CHARS,
   defaultDeps,
   guardTexts,
+  normalize,
   guardSelftest,
   installJudge,
   redactAll,
@@ -392,7 +393,7 @@ import {
   watchCommand,
   WATCHING_DIR,
 } from './watching';
-import { liveTracker, type LiveReport } from './live';
+import { liveTracker, type LiveAnswer, type LiveReport } from './live';
 import {
   findItem,
   PROGRESS_DROP,
@@ -8025,6 +8026,8 @@ const LIVE_ID = Joi.string().pattern(/^[\w.:-]{1,128}$/);
 const MAX_LIVE_SENT = 2000;
 const MAX_LIVE_TEXT = 200;
 const MAX_LIVE_TASKS = 100;
+/** The characters of an answer that the page's chat shows. */
+const MAX_LIVE_ANSWER = 4000;
 /** One line, redacted whole and only then cut, so no secret is left in part. */
 const LIVE_TEXT = Joi.string()
   .pattern(/\S/)
@@ -8055,6 +8058,7 @@ const LIVE_FIELDS: Record<LiveReport['event'] | 'session', Joi.SchemaMap> = {
       .items(Joi.object({ id: LIVE_ID.required(), text: LIVE_TEXT }))
       .max(MAX_LIVE_TASKS)
       .required(),
+    answer: Joi.string().allow('', null),
   },
   interrupt: IN_TURN,
   close: {},
@@ -8381,7 +8385,8 @@ export interface TreeWebServer {
  *   POST /api/live                  the agent part's: what the agent's hooks saw, for the line under
  *                                   every window: {conversation, event, at, …} (`LIVE_FIELDS`). 404:
  *                                   the conversation has named no open session (event `session`)
- *   GET  /api/s/:s/live             {live}: that, as the SSE `live` {s, live} brings it; null: nothing
+ *   GET  /api/s/:s/live             {live, answers}: that, and Claude's last answers, as the SSE `live`
+ *                                   {s, live, answers?} brings them; live null: nothing reported
  *   GET  /api/s/:s/changes[?base=mr][&repo=&path=[&context=full]]   the changed files, or one
  *                                   file's hunks (with the whole file as context: git diff -U<large>);
  *                                   while a repo's folder is gone the list has `gone`, what to do,
@@ -9035,6 +9040,7 @@ export function startServer(opts: {
       return session;
     } catch {
       sessions.delete(s);
+      liveNow.forget(s);
       return undefined;
     } finally {
       syncWatches();
@@ -10675,7 +10681,10 @@ export function startServer(opts: {
     if (what === 'w' && n === WHAT_A_B)
       return [GET_READ.PANE, () => paneView(s, session, `${a}/${b}`, url)];
     if (what === 'live' && n === 1)
-      return [GET_READ.LIVE, () => respond(HTTP.OK, { live: liveNow.of(s) })];
+      return [
+        GET_READ.LIVE,
+        () => respond(HTTP.OK, { live: liveNow.of(s), answers: liveNow.answersOf(s) }),
+      ];
     if (what === 'pending' && n === 1)
       return [GET_READ.PENDING, () => respond(HTTP.OK, pendingOf(s))];
     if (what === 'pending' && n === 2 && a === 'preview')
@@ -10884,6 +10893,35 @@ export function startServer(opts: {
     );
     return respond(status, body);
   };
+  /**
+   * Claude's last answer of a turn, for the page's chat and nothing else: redacted whole and only then
+   * cut, so no secret is left in part. None when the agent sent the same text itself since `from`.
+   */
+  const keepAnswer = async (s: string, from: number, at: number, answer: string | null) => {
+    const kept: LiveAnswer = { at };
+    try {
+      if (answer === null) throw new Error('too long to send');
+      // As the guard reads what `tw send` gets, so that the same text stays the same.
+      const { text } = await redactAll(normalize(answer).text, defaultDeps(root));
+      const plain = (x: unknown) => String(x).replace(/\s+/g, ' ').trim();
+      const sent = chatLines(root, s).some(
+        (e) =>
+          e.from === FROM.CLAUDE &&
+          e.kind === 'text' &&
+          Date.parse(String(e.ts)) >= from &&
+          plain(e.text) === plain(text),
+      );
+      if (sent) return;
+      const all = [...text];
+      kept.html = markdownHtml(all.slice(0, MAX_LIVE_ANSWER).join(''));
+      if (all.length > MAX_LIVE_ANSWER) kept.cut = true;
+    } catch {
+      // The chat says that it is in the terminal.
+    }
+    if (!sessions.has(s)) return;
+    liveNow.answer(s, kept);
+    emit('live', { s, live: liveNow.of(s), answers: liveNow.answersOf(s) });
+  };
   /** `live`: what the agent's hooks saw. Never saved, and never given to an agent. */
   const livePost = async (req: Request, caller: Caller): Promise<Response> => {
     const sent = agentBody(req, caller, AGENT_LIVE);
@@ -10900,6 +10938,11 @@ export function startServer(opts: {
         throw new NoSessionError(`conversation ${id} has named no open session`);
       const now = Date.now();
       let changed = [s];
+      if (told.event === 'stop' && (told.answer === null || told.answer?.trim())) {
+        const { turn = '', answer, at } = told;
+        const from = liveNow.answering(id, `${turn} ${letterDigest(String(answer))}`);
+        if (from !== undefined) void keepAnswer(s, from, Math.min(at, now), answer);
+      }
       if (told.event === 'session') changed = liveNow.bind(id, s, now);
       else liveNow.report(id, told, now);
       for (const x of changed) emit('live', { s: x, live: liveNow.of(x) });

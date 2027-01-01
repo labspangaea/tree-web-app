@@ -44,7 +44,7 @@ import {
   type PendingItem,
   type PendingList,
 } from './client';
-import { LINE, lineOf, type LineState, type LiveView } from './live';
+import { LINE, lineOf, type LineState, type LiveAnswer, type LiveView } from './live';
 import { splitCommand } from './paste';
 import {
   arrayOf,
@@ -610,7 +610,7 @@ interface Api {
   commits: (s: string, shas: string[]) => Promise<Partial<Record<string, ShaHit>>>;
   runs: (s: string) => Promise<Run[]>;
   run: (s: string, id: string) => Promise<Run>;
-  live: (s: string) => Promise<{ live: LiveView | null }>;
+  live: (s: string) => Promise<{ live: LiveView | null; answers: LiveAnswer[] }>;
   pending: (s: string) => Promise<PendingList>;
   preview: (s: string, pane: string, q: string) => Promise<PendingPreview>;
   event: (s: string, body: EventBody) => Promise<EventResult>;
@@ -922,6 +922,8 @@ interface PageState {
   pending: PendingState;
   /** Undefined until it is read. */
   live: LiveView | null | undefined;
+  /** Claude's answers copied from the terminal, each as its chat entry. */
+  answers: Map<string, HTMLElement>;
   cards: Map<string, RunCardLi>;
   openCards: Set<string>;
   quote: Quote | null;
@@ -1262,6 +1264,10 @@ const isReposEvent = isShape<{ s: string }>({ s: isString });
 const isLiveView = isShape<LiveView>({
   sign: isNumber,
   open: isBoolean,
+  runs: arrayOf(isShape<LiveView['runs'][number]>({ text: isString, at: isNumber })),
+  ends: arrayOf(
+    isShape<LiveView['ends'][number]>({ text: isString, from: isNumber, at: isNumber }),
+  ),
   count: isNumber,
   text: opt(isString),
   at: opt(isNumber),
@@ -1274,9 +1280,13 @@ const isLiveView = isShape<LiveView>({
   ),
   end: opt(isShape<NonNullable<LiveView['end']>>({ how: isString, at: isNumber })),
 });
-const isLiveEvent = isShape<{ s: string; live: LiveView | null }>({
+const isLiveAnswers = arrayOf(
+  isShape<LiveAnswer>({ at: isNumber, html: opt(isString), cut: opt(isLiteral(true)) }),
+);
+const isLiveEvent = isShape<{ s: string; live: LiveView | null; answers?: LiveAnswer[] }>({
   s: isString,
   live: orNull(isLiveView),
+  answers: opt(isLiveAnswers),
 });
 const isFsEvent = isShape<FsEvent>({ path: isString, gone: opt(isLiteral(true)) });
 const isChangesEvent = isShape<ChangesEvent>({
@@ -1408,15 +1418,16 @@ const runPane = (run: Run | null | undefined) => {
 };
 const runWindow = (run: Run | null | undefined) => runPane(run)?.split('/')[0] ?? null;
 /** `1:42` since an ISO time. */
+/** `1:42`. */
+const minutes = (s: number) =>
+  `${Math.floor(s / SECONDS_PER_MINUTE)}:${pad2(Math.floor(s % SECONDS_PER_MINUTE))}`;
 function elapsed(since: string | undefined) {
   // No `since`: an Invalid Date, so NaN, and ''.
   const s = Math.max(
     0,
     Math.floor((Date.now() - new Date(since ?? NaN).getTime()) / MS_PER_SECOND),
   );
-  return Number.isNaN(s)
-    ? ''
-    : `${Math.floor(s / SECONDS_PER_MINUTE)}:${pad2(s % SECONDS_PER_MINUTE)}`;
+  return Number.isNaN(s) ? '' : minutes(s);
 }
 /** `running · 1:42`, kept current by tickRunning() through `data-since`. */
 const runningText = (since: string | undefined) =>
@@ -1987,7 +1998,8 @@ const api: Api = {
   run: (s, id) => call(`${sPath(s)}/runs/${enc(id)}`, isRun),
   // What waits on the user, in order; and what each option of one ❓ would redraw.
   pending: (s) => call(`${sPath(s)}/pending`, isPendingList),
-  live: (s) => call(`${sPath(s)}/live`, isShape({ live: orNull(isLiveView) })),
+  live: (s) =>
+    call(`${sPath(s)}/live`, isShape({ live: orNull(isLiveView), answers: isLiveAnswers })),
   preview: (s, pane, q) =>
     call(`${sPath(s)}/pending/preview${query({ pane, q })}`, isPendingPreview),
   event: (s, body) => post(`${sPath(s)}/event`, isEventResult, body),
@@ -2065,6 +2077,7 @@ const state: PageState = {
   asks: new Map(), // ask id → {record, li} (approvals Claude asked for)
   pending: freshPending(), // what waits on you: the bell's count and Waiting on you's items
   live: undefined, // what the agent's hooks reported, for the line under every window
+  answers: new Map(), // the last ones in the terminal, as chat entries
   cards: new Map(), // run id → its timeline entry
   openCards: new Set(),
   quote: null,
@@ -2694,6 +2707,7 @@ function resetSession() {
   });
   resetWaiting();
   state.msgs.clear();
+  state.answers.clear();
   state.leftAt.clear(); // pane paths repeat across sessions
   state.activity.clear();
   state.levels.clear();
@@ -5177,15 +5191,24 @@ function followChatEnd() {
   follow.observe(wrap);
 }
 
+/** The history goes in silently and without motion; only what arrives later animates and is read out. */
+function hushTimeline() {
+  const list = $('#timeline')!;
+  list.classList.add('quiet');
+  list.setAttribute(ARIA.LIVE, 'off');
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      list.classList.remove('quiet');
+      list.setAttribute(ARIA.LIVE, 'polite');
+    }),
+  );
+}
+
 function appendEntries(entries: ChatEntry[], initial: boolean) {
   const wrap = $(TIMELINE_WRAP)!;
   const list = $('#timeline')!;
   const stick = initial || chatPinned;
-  if (initial) {
-    // The history goes in silently and without motion; only what arrives later animates and is read out.
-    list.classList.add('quiet');
-    list.setAttribute(ARIA.LIVE, 'off');
-  }
+  if (initial) hushTimeline();
   // A status row made in this slice takes the state its acks give at once; one already on screen
   // crossfades to it.
   const batch = ++state.chatBatch;
@@ -5202,22 +5225,17 @@ function appendEntries(entries: ChatEntry[], initial: boolean) {
     const node = entryEl(e);
     if (e.waited !== undefined && MSG_ID.test(e.waited))
       $(`#timeline > [data-id="${e.waited}"]`)?.remove();
-    if (node) list.append(node);
+    if (node) {
+      node.dataset.at = String(Date.parse(e.ts));
+      list.append(node);
+    }
     if (e.from === FROM.CLAUDE && typeof e.re === 'string')
       applyReply(e, node, initial ? null : batch);
   }
-  chatEmpty.hidden = list.children.length > 0;
+  placeAnswers();
   if (stick) {
     chatPinned = true;
     wrap.scrollTop = wrap.scrollHeight;
-  }
-  if (initial) {
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        list.classList.remove('quiet');
-        list.setAttribute(ARIA.LIVE, 'polite');
-      }),
-    );
   }
   if (!initial && activity && !chatVisible()) {
     state.unseen += activity;
@@ -5713,6 +5731,86 @@ function claudeText(e: ChatEntry) {
       ? h('div', { class: 'md say' }, serverHtml(e.html))
       : autolink(h('p', { class: 'text' }, ...withChips(String(e.text ?? '')))),
   );
+}
+
+// ---- answers copied from the terminal ----
+// Claude's last answer of a turn, as its hook reported it (live.ts): in the app's memory alone, so
+// it is no line of the chat, and no agent gets it.
+
+function answerEl({ at, html, cut }: LiveAnswer): HTMLElement {
+  const ts = new Date(at).toISOString();
+  if (html === undefined)
+    return noteEntry(
+      'claude',
+      ts,
+      'Claude’s answer is only in the terminal: gitleaks could not check it for secrets, or it is too long.',
+    );
+  return h(
+    'li',
+    { class: 'entry', 'data-from': 'claude' },
+    h(
+      'details',
+      { class: 'copied', open: true },
+      h(
+        'summary',
+        { class: 'meta' },
+        h('span', { class: 'who' }, 'Claude'),
+        h('span', {}, 'copied from the terminal'),
+        h('time', { datetime: ts, title: new Date(ts).toLocaleString() }, clock(ts)),
+      ),
+      h('div', { class: 'md say' }, serverHtml(html)),
+      cut
+        ? h('p', { class: HELD_NOTE }, 'The first 4,000 characters. The rest is in the terminal.')
+        : null,
+    ),
+  );
+}
+
+/** `answers` are all there are; `initial`: read after a load or a reconnect. */
+function onAnswers(answers: LiveAnswer[], initial: boolean) {
+  const was = state.answers;
+  state.answers = new Map(
+    answers.map((a) => {
+      const key = `${a.at} ${a.html ?? ''}`;
+      return [key, was.get(key) ?? answerEl(a)];
+    }),
+  );
+  for (const [key, li] of was) if (!state.answers.has(key)) li.remove();
+  for (const [i, li] of [...state.answers.values()].entries())
+    li.dataset.at = String(answers[i]!.at);
+  if (initial) hushTimeline();
+  placeAnswers();
+  const fresh = [...state.answers.keys()].filter((key) => !was.has(key)).length;
+  if (initial || !fresh || chatVisible()) return;
+  state.unseen += fresh;
+  renderBadges();
+}
+
+/**
+ * Each answer after the last entry that is not newer. Of several with no message of yours in between
+ * the older ones are folded, once: open one, and it stays open.
+ */
+function placeAnswers() {
+  const list = $('#timeline')!;
+  for (const li of state.answers.values()) {
+    const before = $$(':scope > li', list).findLast(
+      (x) => x !== li && Number(x.dataset.at) <= Number(li.dataset.at),
+    );
+    if (before ? before.nextElementSibling !== li : list.firstElementChild !== li)
+      list.insertBefore(li, before ? before.nextElementSibling : list.firstElementChild);
+  }
+  let newer = false;
+  for (const li of $$(':scope > li', list).reverse()) {
+    if (li.dataset.from === FROM.USER) newer = false;
+    const fold = $<HTMLDetailsElement>('.copied', li);
+    if (!fold) continue;
+    if (newer && !fold.dataset.older) {
+      fold.dataset.older = 'true';
+      fold.open = false;
+    }
+    newer = true;
+  }
+  chatEmpty.hidden = list.children.length > 0;
 }
 
 // ---- message status -----------------------------------------------------------------------------
@@ -6829,6 +6927,9 @@ function loadPending() {
 
 const line = $('#line')!;
 const lineGo = $('#line-go')!;
+const lineFold = $<HTMLDetailsElement>('#line-fold')!;
+const lineToggle = $('summary', lineFold)!;
+const lineList = $('#line-list')!;
 const LINE_WORDS: Record<LineState, [string, string]> = {
   [LINE.TERMINAL]: ['!', 'Terminal'],
   [LINE.TURN]: ['!', 'Your turn'],
@@ -6836,22 +6937,64 @@ const LINE_WORDS: Record<LineState, [string, string]> = {
   [LINE.WORKING]: ['>', 'Working'],
   [LINE.IDLE]: ['=', 'Idle'],
 };
+const stepsNow = () =>
+  runningWork().map((r) => ({
+    text: `step ${runName(r)}`,
+    at: Date.parse(r.started ?? '') || Date.now(),
+  }));
 const lineNow = () => {
-  const running = runningWork();
+  const running = stepsNow();
   const last = running.at(-1);
-  const run = last && {
-    text: `step ${runName(last)}`,
-    at: Date.parse(last.started ?? '') || Date.now(),
-    count: running.length,
-  };
+  const run = last && { ...last, count: running.length };
   return lineOf({ live: state.live ?? null, bell: state.pending.count, run }, Date.now());
 };
+/** What the line unfolds: drawn again only when it changes, and its clocks go on. */
+function renderLineList(doing: string) {
+  const { runs = [], ends = [] } = state.live ?? {};
+  const going = runs.length ? runs : stepsNow().reverse();
+  const key = JSON.stringify([doing, going, ends]);
+  if (lineList.dataset.key !== key) {
+    lineList.dataset.key = key;
+    const iso = (at: number) => new Date(at).toISOString();
+    const part = (cls: string, head: string, none: string, rows: HTMLElement[]) =>
+      rows.length ? [h('h2', {}, head), h('ul', { class: cls }, ...rows)] : [h('p', {}, none)];
+    const named = (text: string) => h('span', {}, text || 'something in the background');
+    fill(
+      lineList,
+      doing ? h('p', { class: 'line-doing' }, doing) : null,
+      ...part(
+        'line-runs',
+        'Runs now',
+        'Nothing runs now.',
+        going.map(({ text, at }) =>
+          h('li', {}, named(text), h('time', { 'data-clock': iso(at) }, elapsed(iso(at)))),
+        ),
+      ),
+      ...part(
+        'line-ends',
+        'Ended last',
+        'Nothing was reported to have ended.',
+        ends.map(({ text, from, at }) =>
+          h(
+            'li',
+            {},
+            named(text),
+            h('time', {}, minutes(Math.max(0, at - from) / MS_PER_SECOND)),
+            agoEl(iso(at)),
+          ),
+        ),
+      ),
+    );
+  }
+  for (const el of $$('[data-clock]', lineList)) el.textContent = elapsed(el.dataset.clock);
+}
 /** Whose turn it is, under every window. Empty until both are read, so nothing moves then. */
 function renderLine() {
   const shown = !!current() && state.pending.loaded && state.live !== undefined;
   line.hidden = !current();
   const { state: is, text, since, ago: ended, count } = lineNow();
   const was = line.dataset.state;
+  const focused = line.contains(document.activeElement);
   const put = (sel: string, value: string) => {
     const el = $(sel, line)!;
     if (el.textContent !== value) el.textContent = value;
@@ -6871,6 +7014,11 @@ function renderLine() {
   put('.line-time', shown && clockText && is === LINE.TERMINAL ? `${clockText} ago` : clockText);
   put('.line-more', shown && count ? plural(count, 'run') : '');
   $('#line-hint')!.hidden = !shown || !turn;
+  lineFold.hidden = !shown || turn;
+  if (turn) lineFold.open = false;
+  renderLineList(doing?.item ?? '');
+  // The button and the fold take turns on the line, and the focus goes with them.
+  if (focused && turn !== (was === LINE.TURN)) (turn ? lineGo : lineToggle).focus();
   // A change of state alone is read out, never the clock; the bell says itself what came in.
   if (!shown || !was || was === is) return;
   const quiet = turn || (is === LINE.IDLE && ended === undefined);
@@ -6886,7 +7034,9 @@ async function loadLive() {
   const { s, gen } = state;
   if (!s) return;
   const read = await api.live(s).catch(noteFetchError);
-  if (state.gen === gen) onLive(read ? read.live : (state.live ?? null));
+  if (state.gen !== gen) return;
+  onLive(read ? read.live : (state.live ?? null));
+  if (read) onAnswers(read.answers, true);
 }
 
 /** The bell's count. A change crossfades in place, the new number from 0.97 (opacity only, reduced). */
@@ -9570,7 +9720,10 @@ function connect() {
   es.addEventListener('live', (ev: MessageEvent<string>) => {
     heard();
     const data = parse(ev.data);
-    if (isLiveEvent(data) && data.s === state.s) onLive(data.live);
+    if (isLiveEvent(data) && data.s === state.s) {
+      onLive(data.live);
+      if (data.answers) onAnswers(data.answers, false);
+    }
   });
   es.addEventListener('error', () => {
     if (state.conn === 'live' || state.conn === 'connecting') setConn('reconnecting');
@@ -9925,6 +10078,7 @@ document.addEventListener(
       e.key === 'Escape' &&
       narrowMq.matches &&
       state.chatOpen &&
+      !lineFold.open &&
       !document.querySelector(POPOVER_OPEN)
     ) {
       setChatOpen(false);
@@ -9973,6 +10127,14 @@ $(CHAT_TOGGLE)!.addEventListener('click', () => setChatOpen(!state.chatOpen));
 // Waiting on you.
 bell.addEventListener('click', () => openWaiting({ opener: bell }));
 lineGo.addEventListener('click', () => openWaiting({ opener: lineGo }));
+lineFold.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !lineFold.open) return;
+  lineFold.open = false;
+  lineToggle.focus();
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!(e.target instanceof Node && line.contains(e.target))) lineFold.open = false;
+});
 waitForm.addEventListener('submit', (e) => {
   e.preventDefault(); // Decide: never a navigation, never a close
   const x = wait.list[wait.at];

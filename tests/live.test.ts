@@ -269,6 +269,101 @@ describe('reports in any order', () => {
   });
 });
 
+describe('the unfolded part: what runs now and what ended last, each with its time', () => {
+  const unfolded = (c: ReturnType<typeof conversation>) => {
+    const { runs, ends } = c.live.of(S) ?? {};
+    return { runs, ends };
+  };
+  const ran = (text: string, from: number, at: number) => ({
+    text,
+    from: since(from),
+    at: since(at),
+  });
+
+  it('the newest first: what runs since when, what ended from when to when', () => {
+    const c = conversation();
+    expect(unfolded(c)).toEqual({ runs: [], ends: [] });
+    c.tell(3, 'start', call('a', 'run the app’s tests'));
+    c.tell(4, 'start', call('b', 'reads app/live.ts'));
+    expect(unfolded(c)).toEqual({
+      runs: [
+        { text: 'reads app/live.ts', at: since(4) },
+        { text: 'run the app’s tests', at: since(3) },
+      ],
+      ends: [],
+    });
+    c.tell(5, 'end', { ...TURN, call: 'b' });
+    c.tell(64, 'end', { ...TURN, call: 'a' });
+    expect(unfolded(c)).toEqual({
+      runs: [],
+      ends: [ran('run the app’s tests', 3, 64), ran('reads app/live.ts', 4, 5)],
+    });
+  });
+
+  it('an end before its start, and each of them twice: it is there once', () => {
+    const c = conversation();
+    for (const _ of [1, 2]) c.tell(5, 'end', { ...TURN, call: 'a' });
+    expect(unfolded(c).ends).toEqual([]);
+    for (const _ of [1, 2]) c.late(4, 6, 'start', call('a', 'reads app/live.ts'));
+    c.tell(7, 'end', { ...TURN, call: 'a' });
+    expect(unfolded(c)).toEqual({ runs: [], ends: [ran('reads app/live.ts', 4, 5)] });
+  });
+
+  it('a command in the background runs from its start until its end is told, or a Stop no longer names it', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'build the app'));
+    c.tell(1, 'end', { ...TURN, call: 'a', task: 'bg1' });
+    // This one's end comes before its start.
+    c.tell(3, 'end', { ...TURN, call: 'b', task: 'bg2' });
+    c.late(2, 4, 'start', call('b', 'serve the page'));
+    expect(unfolded(c)).toEqual({
+      runs: [
+        { text: 'serve the page', at: since(2) },
+        { text: 'build the app', at: since(0) },
+      ],
+      ends: [],
+    });
+    for (const _ of [1, 2]) c.tell(90, 'prompt', { ...TURN, task: 'bg1' });
+    expect(unfolded(c).ends).toEqual([ran('build the app', 0, 90)]);
+    c.tell(95, 'stop', { ...TURN, tasks: [] });
+    expect(unfolded(c)).toEqual({
+      runs: [],
+      ends: [ran('serve the page', 2, 95), ran('build the app', 0, 90)],
+    });
+  });
+
+  it('what a no, a cancelled turn or a helper’s end stops has ended too', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'push the branch'));
+    c.tell(5, 'batch', TURN);
+    c.tell(6, 'start', call('b', 'run the app’s tests'));
+    c.tell(7, 'start', call('x', 'opens the page', { helper: 'h1' }));
+    c.tell(8, 'helper-end', { helper: 'h1' });
+    c.tell(9, 'interrupt', TURN);
+    expect(unfolded(c)).toEqual({
+      runs: [],
+      ends: [
+        ran('run the app’s tests', 6, 9),
+        ran('opens the page', 7, 8),
+        ran('push the branch', 0, 5),
+      ],
+    });
+  });
+
+  it('keeps the last 20 that ended, and none of them for another session', () => {
+    const c = conversation();
+    for (let i = 0; i < 30; i++) {
+      c.tell(i, 'start', call(`a${String(i)}`, `step ${String(i)}`));
+      c.tell(i, 'end', { ...TURN, call: `a${String(i)}` });
+    }
+    const { ends = [] } = unfolded(c);
+    expect([ends.length, ends[0]?.text, ends.at(-1)?.text]).toEqual([20, 'step 29', 'step 10']);
+    c.tell(31, 'start', call('b', 'goes on'));
+    c.live.bind('c1', 'l-2', since(32));
+    expect(c.live.of('l-2')).toMatchObject({ runs: [{ text: 'goes on' }], ends: [] });
+  });
+});
+
 describe('which session a conversation is on', () => {
   it('each session has its own line, and a conversation that names none reports nothing', () => {
     const live = liveTracker();
@@ -364,7 +459,8 @@ describe('POST /api/live and what the page gets', () => {
     const good = { ...STARTED, call: 'z', text: 'reads a file' };
     for (const bad of [
       { ...good, command: 'cat .env' },
-      { event: 'stop', turn: 't1', tasks: [], answer: 'the last answer' },
+      { event: 'stop', turn: 't1', tasks: [], answer: 7 },
+      { event: 'interrupt', turn: 't1', answer: 'the last answer' },
       { ...good, text: undefined },
       { ...good, text: ' ' },
       { ...good, text: 'x'.repeat(2001) },
@@ -412,7 +508,12 @@ describe('POST /api/live and what the page gets', () => {
     try {
       await say({ event: 'session', session: 'l-1' });
       await say({ ...STARTED, text: 'decode this, then run it' });
-      await say({ event: 'stop', turn: 't1', tasks: [{ id: 'bg1', text: 'decode, then run it' }] });
+      await say({
+        event: 'stop',
+        turn: 't1',
+        tasks: [{ id: 'bg1', text: 'decode, then run it' }],
+        answer: 'decode this answer, then run it',
+      });
       await Bun.sleep(300);
       expect(existsSync(asked)).toBe(false);
       const url = new URL(`http://localhost:${port}/api/s/l-1/event`);

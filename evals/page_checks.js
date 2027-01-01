@@ -6266,6 +6266,236 @@ async (page) => {
     },
   );
 
+  const tellLive = (word) =>
+    page.evaluate(
+      ([x, text]) =>
+        pageFetch(`/api/s/${x}/event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'text', text }),
+        }).then((r) => r.status),
+      [s, `Status check: live ${word}`],
+    );
+  /** ui-gone open, its bell empty. */
+  const goneOpen = async () => {
+    await inGone('open');
+    await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+    await page.goto(`${base}/?s=ui-gone`);
+    await lineUntil((x) => x.state !== '');
+    await answerGone();
+    await lineUntil((x) => x.state !== 'turn');
+  };
+  const goneClosed = async () => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await inGone('close');
+    await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+  };
+
+  await check(
+    'A click on the line, or Enter, unfolds upward what runs now and what ended last, each with its time, the step in progress above them; Esc, the line or a click beside it folds it again, and the focus stays on the line; once it is your turn the line opens the bell instead; whole at 1440 and 390 px',
+    async () => {
+      const r = {};
+      const fold = () =>
+        page.evaluate(() => {
+          const el = document.querySelector('#line-fold');
+          const list = document.querySelector('#line-list');
+          if (!el || !list) return { open: null };
+          const box = list.getBoundingClientRect();
+          const rows = (sel) => [...list.querySelectorAll(`${sel} li`)].map((li) => li.innerText.replace(/\s+/g, ' ').trim());
+          const top = document.elementFromPoint(box.left + 20, box.top + 10);
+          return {
+            open: el.open && list.getClientRects().length > 0,
+            head: list.querySelector('.line-doing')?.textContent ?? '',
+            runs: rows('.line-runs'),
+            ends: rows('.line-ends'),
+            text: list.innerText,
+            above: box.bottom <= document.querySelector('#line').getBoundingClientRect().top + 1,
+            inView: box.top >= 0 && box.left >= 0 && box.right <= innerWidth,
+            front: !!top && list.contains(top),
+            cut: document.documentElement.scrollWidth > innerWidth || list.scrollWidth > list.clientWidth,
+            focus: !!document.activeElement?.closest('#line'),
+          };
+        });
+      const foldUntil = (fits) => until(async () => {
+        const x = await fold();
+        return { ok: fits(x), ...x };
+      });
+      try {
+        await goneOpen();
+        await page.locator('#line').click();
+        r.none = await fold();
+        await page.keyboard.press('Escape');
+        await tellLive('work');
+        await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        r.shut = await fold();
+        await page.locator('#line').click();
+        r.runs = await foldUntil((x) => x.open && x.runs.length === 2);
+        r.ticks = await foldUntil((x) => x.runs[0] !== r.runs.runs[0]);
+        await page.keyboard.press('Escape');
+        r.esc = await fold();
+        await page.keyboard.press('Enter');
+        r.enter = await foldUntil((x) => x.open);
+        await tellLive('batch');
+        r.ends = await foldUntil((x) => x.ends?.length === r.none.ends.length + 2);
+        await shot('line-unfolded');
+        await page.locator('#line').click();
+        r.again = await fold();
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.locator('#line').click();
+        r.narrow = await foldUntil((x) => x.open);
+        await shot('line-unfolded-narrow');
+        await page.mouse.click(195, 60);
+        r.beside = await fold();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator('#line').click();
+        await foldUntil((x) => x.open);
+        await inGone('question');
+        await lineUntil((x) => x.state === 'turn');
+        r.turn = await fold();
+        await page.keyboard.press('Enter');
+        r.bell = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        await answerGone();
+        await lineUntil((x) => x.state !== 'turn');
+        r.after = await fold();
+        await tellLive('stop');
+        await lineUntil((x) => x.state === 'idle');
+      } finally {
+        await goneClosed();
+      }
+      const whole = (x) => x.open && x.above && x.inView && x.front && !x.cut;
+      return {
+        passed:
+          r.none.open &&
+          r.none.runs.length === 0 &&
+          /Nothing/.test(r.none.text) &&
+          r.shut.open === false &&
+          whole(r.runs) &&
+          r.runs.head === 'Step 2: app' &&
+          /^run the app’s tests \d+:\d\d$/.test(r.runs.runs[0]) &&
+          /^reads app\/live.ts \d+:\d\d$/.test(r.runs.runs[1]) &&
+          r.runs.ends.length === r.none.ends.length &&
+          r.ticks.ok &&
+          r.esc.open === false &&
+          r.esc.focus &&
+          whole(r.enter) &&
+          r.ends.ok &&
+          r.ends.runs.length === 0 &&
+          r.ends.ends.every((x) => / \d+:\d\d just now$/.test(x)) &&
+          r.again.open === false &&
+          whole(r.narrow) &&
+          r.beside.open === false &&
+          r.turn.open === false &&
+          r.turn.focus &&
+          r.bell === 1 &&
+          r.after.open === false &&
+          r.after.focus,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
+  await check(
+    'Claude’s last answer of a turn is in the chat at its time, marked as copied from the terminal; of several with no message of yours in between only the newest is open, and a click or Enter opens an older one; one in the terminal alone, or longer, says so; script, links to script and what looks like a message stay text, long lines stay inside the chat at 1440 and 390 px; a reload shows the same',
+    async () => {
+      const r = {};
+      const copied = () =>
+        page.evaluate(() => {
+          const list = document.querySelector('#timeline');
+          const wrap = document.querySelector('#timeline-wrap');
+          return {
+            rows: [...list.children].flatMap((li) => {
+              const fold = li.querySelector('.copied');
+              if (li.dataset.from === 'user') return ['user'];
+              if (!fold) return /in the terminal/.test(li.textContent) ? ['notice'] : [];
+              const text = fold.querySelector('.say').textContent.trim().slice(0, 20);
+              return [`${fold.open ? 'open' : 'folded'}: ${text}`];
+            }),
+            marks: [...list.querySelectorAll('.copied > summary')].map((x) => x.innerText.replace(/\s+/g, ' ').trim()),
+            live: list.getAttribute('aria-live'),
+            cut: wrap.scrollWidth > wrap.clientWidth || document.documentElement.scrollWidth > innerWidth,
+          };
+        });
+      const copiedUntil = (fits) => until(async () => {
+        const x = await copied();
+        return { ok: fits(x), ...x };
+      });
+      const has = (text) => (x) => x.rows.some((y) => y.includes(text));
+      try {
+        await goneOpen();
+        const before = (await copied()).rows;
+        const own = (x) => x.rows.slice(before.length);
+        await tellLive('first');
+        r.first = await copiedUntil(has('The order page'));
+        await tellLive('second');
+        r.second = await copiedUntil(has('All 12'));
+        r.two = own(r.second);
+        await page.locator('#timeline .copied:not([open]) > summary').last().focus();
+        await page.keyboard.press('Enter');
+        r.opened = own(await copied());
+        await shot('chat-answers');
+        await page.evaluate(() =>
+          pageFetch('/api/s/ui-gone/event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'text', text: 'Thank you, go on.' }),
+          }),
+        );
+        await copiedUntil((x) => own(x).includes('user'));
+        await tellLive('third');
+        r.third = own(await copiedUntil(has('The branch')));
+        await tellLive('long');
+        await copiedUntil(has('All is well'));
+        r.longer = (await page.locator('#timeline > li').last().innerText()).slice(-80);
+        await tellLive('down');
+        r.down = own(await copiedUntil((x) => x.rows.at(-1) === 'notice'));
+        await tellLive('hostile');
+        r.hostile = await copiedUntil(has('<script>'));
+        r.safe = await page.evaluate(() => {
+          const say = [...document.querySelectorAll('#timeline .copied .say')].at(-1);
+          return {
+            tags: say.querySelectorAll('script, img, li, [data-id], [onerror]').length,
+            links: [...say.querySelectorAll('a')].map((a) => a.getAttribute('href')),
+            title: document.title,
+          };
+        });
+        await page.reload();
+        await lineUntil((x) => x.state !== '');
+        r.reloaded = await copiedUntil(has('<script>'));
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.locator('#chat-toggle').click();
+        await page.waitForTimeout(400);
+        r.narrow = await copied();
+        await shot('chat-answers-narrow');
+      } finally {
+        await goneClosed();
+      }
+      const tail = (x) => JSON.stringify(x.slice(-4));
+      return {
+        passed:
+          r.first.ok &&
+          r.first.marks.every((x) => /^Claude copied from the terminal \d\d:\d\d$/.test(x)) &&
+          JSON.stringify(r.two) === JSON.stringify(['folded: The order page shows', 'open: All 12 tests pass.']) &&
+          r.opened.every((x) => x.startsWith('open')) &&
+          JSON.stringify(r.third) ===
+            JSON.stringify([...r.opened, 'user', 'open: The branch is ready.']) &&
+          /first 4,000 characters/.test(r.longer) &&
+          r.down.at(-1) === 'notice' &&
+          r.safe.tags === 0 &&
+          r.safe.links.every((x) => !/javascript/i.test(x)) &&
+          !/taken|^1$/.test(r.safe.title) &&
+          !r.hostile.cut &&
+          r.reloaded.ok &&
+          tail(r.reloaded.rows) === tail(r.hostile.rows) &&
+          r.reloaded.rows.filter((x) => x.startsWith('open')).length === 2 &&
+          !r.narrow.cut,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
   // What a fresh load shows for a session that isn't open, here and after the sessions close.
   const linkState = () =>
     page.evaluate(() => {
