@@ -2081,6 +2081,7 @@ function renderBar() {
   );
   renderGuard(sess);
   renderUnwatched();
+  renderLine();
 }
 
 /**
@@ -6791,8 +6792,27 @@ function loadPending() {
   }).catch(noteFetchError);
 }
 
+// ---- the status line ----------------------------------------------------------------------------
+
+const line = $('#line')!;
+const lineGo = $('#line-go')!;
+/** Whose turn it is, under every window. Empty until the bell is read, so nothing moves then. */
+function renderLine() {
+  line.hidden = !current();
+  const { count, loaded } = state.pending;
+  const turn = count > 0;
+  const text = turn ? `${plural(count, 'thing')} in the bell` : 'nothing reported yet';
+  line.dataset.state = !loaded ? '' : turn ? 'turn' : 'idle';
+  $('.line-word', line)!.textContent = !loaded ? '' : turn ? '! YOUR TURN' : '= IDLE';
+  // The button stays the same one while the count changes, so it keeps the focus.
+  lineGo.hidden = $('#line-hint')!.hidden = !turn;
+  $('#line-text')!.hidden = turn;
+  (turn ? lineGo : $('#line-text')!).textContent = loaded ? text : '';
+}
+
 /** The bell's count. A change crossfades in place, the new number from 0.97 (opacity only, reduced). */
 function renderBell(animate: boolean) {
+  renderLine();
   const n = state.pending.count;
   bell.dataset.count = String(n);
   bell.setAttribute(ARIA.LABEL, n ? `${n} waiting on you` : 'Nothing waiting on you');
@@ -9867,6 +9887,7 @@ $(CHAT_TOGGLE)!.addEventListener('click', () => setChatOpen(!state.chatOpen));
 
 // Waiting on you.
 bell.addEventListener('click', () => openWaiting({ opener: bell }));
+lineGo.addEventListener('click', () => openWaiting({ opener: lineGo }));
 waitForm.addEventListener('submit', (e) => {
   e.preventDefault(); // Decide: never a navigation, never a close
   const x = wait.list[wait.at];

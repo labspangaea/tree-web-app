@@ -6039,6 +6039,124 @@ async (page) => {
     },
   );
 
+  // The status line under every window; ui-gone, whose bell these checks can fill and empty.
+  const inGone = (word) =>
+    page.evaluate(
+      ([x, text]) =>
+        pageFetch(`/api/s/${x}/event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'text', text }),
+        }).then((r) => r.status),
+      [s, `Status check: ui-gone ${word}`],
+    );
+  const lineNow = () =>
+    page.evaluate(() => {
+      const el = document.querySelector('#line');
+      if (!el || el.hidden) return null;
+      const box = el.getBoundingClientRect();
+      const text = (sel) => {
+        const x = [...el.querySelectorAll(sel)].find((y) => y.getClientRects().length);
+        return x?.textContent ?? '';
+      };
+      return {
+        state: el.dataset.state,
+        word: text('.line-word'),
+        text: text('.line-text'),
+        time: text('.line-time'),
+        more: text('.line-more'),
+        step: text('.line-step'),
+        button: document.querySelectorAll('#line button:not([hidden])').length,
+        said: document.querySelector('#line-live')?.textContent ?? null,
+        below: box.top >= document.querySelector('.work').getBoundingClientRect().bottom - 1,
+        inView: box.bottom <= innerHeight + 0.5 && box.left >= 0 && box.right <= innerWidth,
+        cut: document.documentElement.scrollWidth > innerWidth,
+      };
+    });
+  const lineUntil = (fits, ms) => until(async () => {
+    const x = await lineNow();
+    return { ok: !!x && fits(x), ...x };
+  }, ms);
+  /** Answers all that waits in ui-gone, as a click on Decide does. */
+  const answerGone = () =>
+    page.evaluate(async () => {
+      const { items } = await (await pageFetch('/api/s/ui-gone/pending', { cache: 'no-store' })).json();
+      for (const { kind, pane, q, options } of items)
+        if (kind === 'decision')
+          await pageFetch('/api/s/ui-gone/event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'decision', pane, q, option: options[0].id }),
+          });
+    });
+
+  await check(
+    'The line under every window says YOUR TURN while the bell counts something, with how many, and IDLE once it is empty; a click opens the bell, and so does Enter, after which the focus is back on it; it keeps the same button while the count changes; at 1440 and 390 px it is whole, below the work area',
+    async () => {
+      const r = { windows: {} };
+      try {
+        await inGone('open');
+        await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+        await page.goto(`${base}/?s=ui-gone`);
+        const first = await lineUntil((x) => x.state !== '');
+        const count = Number(/^\d+/.exec(first.text)?.[0] ?? 0) + 1;
+        await inGone('question');
+        r.turn = await lineUntil((x) => x.text === `${count} thing${count > 1 ? 's' : ''} in the bell`);
+        r.bell = await bellNow();
+        for (const tab of await page.locator('#tabs .tab').all()) {
+          await tab.click();
+          r.windows[await tab.locator('.tab-name').textContent()] = (await lineNow())?.state ?? null;
+        }
+        await page.locator('#line button').click();
+        r.clicked = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Enter');
+        r.entered = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        r.focus = await page.evaluate(() => !!document.activeElement?.closest('#line'));
+        await inGone('question');
+        r.more = await lineUntil((x) => x.text === `${count + 1} things in the bell`);
+        r.kept = await page.evaluate(() => !!document.activeElement?.closest('#line'));
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.waitForTimeout(300);
+        r.narrow = await lineNow();
+        await shot('line-your-turn-narrow');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await shot('line-your-turn');
+        await answerGone();
+        r.idle = await lineUntil((x) => x.state === 'idle');
+      } finally {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await inGone('close');
+        await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+      }
+      const whole = (x) => x.below && x.inView && !x.cut;
+      return {
+        passed:
+          r.turn.ok &&
+          r.turn.word === '! YOUR TURN' &&
+          r.bell.label === r.turn.text.replace(/ .*/, ' waiting on you') &&
+          whole(r.turn) &&
+          Object.keys(r.windows).length > 2 &&
+          Object.values(r.windows).every((x) => x === 'turn') &&
+          r.clicked === 1 &&
+          r.entered === 1 &&
+          r.focus &&
+          r.more.ok &&
+          r.kept &&
+          r.narrow.state === 'turn' &&
+          whole(r.narrow) &&
+          r.idle.ok &&
+          r.idle.word === '= IDLE' &&
+          r.idle.text === 'nothing reported yet' &&
+          r.idle.button === 0,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
   // What a fresh load shows for a session that isn't open, here and after the sessions close.
   const linkState = () =>
     page.evaluate(() => {
@@ -6465,6 +6583,11 @@ async (page) => {
       return { passed: r.url === '/' && r.tabs === 0 && r.stage === 'No sessions yet', evidence: JSON.stringify(r) };
     },
   );
+
+  await check('With no session open there is no line under the page', async () => {
+    const at = await lineNow();
+    return { passed: at === null, evidence: JSON.stringify(at) };
+  });
 
   await check('No console errors or page errors through all of the above', () => ({
     passed: errors.length === 0,
