@@ -814,7 +814,7 @@ describe('what the agent part gets', () => {
   });
 
   it('the server checks the version of each request too', async () => {
-    for (const contract of ['', '1.2', '2.0', 'x']) {
+    for (const contract of ['', '1.3', '2.0', 'x']) {
       const headers = signedFor('/api/store', { contract });
       const res = await fetch(`${origin}/api/store`, { headers });
       expect([contract, res.status, (await json(res)).code]).toEqual([contract, 426, 'contract']);

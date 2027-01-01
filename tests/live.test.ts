@@ -329,8 +329,8 @@ describe('POST /api/live and what the page gets', () => {
   const live = async (s: string) => field(await page.get(`s/${s}/live`), 'live');
   const STARTED = { event: 'start', turn: 't1', call: 'a' };
 
-  it('the contract has it since 1.1', () => {
-    expect(pickContract([CONTRACT], ['1.1'])).toBe('1.1');
+  it('the contract has it since 1.2', () => {
+    expect(pickContract([CONTRACT], ['1.2'])).toBe('1.2');
   });
 
   it('a report reaches the page at once, and a page that loads later reads the same', async () => {
