@@ -4,9 +4,17 @@
 import tseslint from 'typescript-eslint';
 import sonarjs from 'eslint-plugin-sonarjs';
 import noLiteralForConstant from './eslint-rules/no-literal-for-constant.mjs';
+import { exceptionHasReason, fewMocks, titleSaysBehaviour } from './eslint-rules/tests-first.mjs';
 
 /** Local rules (eslint-rules/), as the `tree-web` plugin. */
-const treeWeb = { rules: { 'no-literal-for-constant': noLiteralForConstant } };
+const treeWeb = {
+  rules: {
+    'no-literal-for-constant': noLiteralForConstant,
+    'few-mocks': fewMocks,
+    'exception-has-reason': exceptionHasReason,
+    'title-says-behaviour': titleSaysBehaviour,
+  },
+};
 
 /** Project rules as AST selectors; each held with 0 findings when it was added. */
 const SELECTORS = [
@@ -41,6 +49,15 @@ const BORDER = [
   selector,
   message:
     'app/ takes only itself and shared/, and shared/ (the plugin has a copy) only itself: nothing else is there when the app runs.',
+}));
+
+/** A test that doesn't run proves nothing. `skipIf` may: it depends on the machine, and the result shows it. */
+const SKIPPED = [
+  'MemberExpression[object.name=/^(it|test|describe)$/][property.name=/^(skip|only|todo)$/]',
+  'CallExpression[callee.name=/^(xit|xtest|xdescribe|fit|fdescribe)$/]',
+].map((selector) => ({
+  selector,
+  message: 'No skipped, single or planned test: make it run, or remove it.',
 }));
 
 export default tseslint.config(
@@ -128,6 +145,11 @@ export default tseslint.config(
   {
     files: ['**/*.test.ts', '**/*.suite.ts'],
     rules: {
+      // Tests first, on the real code.
+      'tree-web/few-mocks': 'error',
+      'tree-web/exception-has-reason': 'error',
+      'tree-web/title-says-behaviour': 'warn',
+      'no-restricted-syntax': ['error', ...SELECTORS, ...SKIPPED],
       // Tests assert the wire value, so they may compare raw strings.
       'tree-web/no-literal-for-constant': 'off',
       // …and repeat them on purpose.
