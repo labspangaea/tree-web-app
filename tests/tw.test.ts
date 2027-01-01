@@ -76,6 +76,7 @@ import {
   brief,
   resumeQuery,
   resumeSession,
+  openAsk,
 } from '../app/tw';
 import {
   ask,
@@ -3178,9 +3179,9 @@ describe('sources and approvals (a software passkey, on a temporary root)', () =
     }),
   );
   /** Starts an ask as `tw ask` does, of the app at `o.origin`; resolves once its card is on the page. */
-  const asking = (minutes = 1, pins?: string[]) =>
+  const asking = (minutes = 1, pins?: string[], action = 'comment') =>
     startAsk(root, 'img', {
-      action: 'mr',
+      action,
       title: 'Open MR fix/issue-21 into development',
       detail: 'Closes #21.',
       minutes,
@@ -3264,7 +3265,7 @@ describe('sources and approvals (a software passkey, on a temporary root)', () =
     const view = (await (await call(`/api/s/img/asks/${id}`)).json()) as Record<string, unknown>;
     expect(view).toMatchObject({
       id,
-      action: 'mr',
+      action: 'comment',
       state: 'pending',
       passkey: true,
       detail_html: expect.stringContaining('Closes') as string,
@@ -3525,7 +3526,7 @@ describe('sources and approvals (a software passkey, on a temporary root)', () =
     const parts = { what: 'Crew got a 200.', captures: 'None.', words: 'None.' };
     const draft = await mrDraft(root, 'img', 'app', parts);
     const ref = `${String(newWindow(root, 'img', 'ship').n)}.mr-app`;
-    const asked = await asking(1, [ref]);
+    const asked = await asking(1, [ref], 'mr');
     expect((await approve(asked.id)).status).toBe(200);
     expect(await asked.done).toMatchObject({ answer: 'approve' });
     await mrDraft(root, 'img', 'app', { ...parts, what: 'CHANGED after the approval' });
@@ -3547,11 +3548,16 @@ describe('sources and approvals (a software passkey, on a temporary root)', () =
     expect(draft.assets.length).toBeGreaterThan(0);
     await expect(finalOf({ ask: asked.id, uploads: {} })).rejects.toThrow('not uploaded yet');
     await expect(finalOf({ ask: asked.id })).rejects.toThrow('"uploads" is required');
-    const unpinned = await asking(1, []);
-    expect((await approve(unpinned.id)).status).toBe(200);
-    await unpinned.done;
+    // As one from before the app refused a request in free words without its pane.
+    const old = { action: 'mr', title: 'Open it', detail: '', minutes: 1 };
+    const { rec: unpinned } = await openAsk(root, 'img', old);
+    const signed = {
+      ...{ ...unpinned, state: 'approved', answered_at: new Date().toISOString() },
+      assertion: await key.sign(signedText('img', unpinned.id, unpinned), origin),
+    };
+    writeFileSync(join(root, 'img/asks', `${unpinned.id}.json`), JSON.stringify(signed));
     await expect(finalOf({ ask: unpinned.id, uploads })).rejects.toThrow('pinned no mr-app pane');
-    const pending = await asking(1, [ref]);
+    const pending = await asking(1, [ref], 'mr');
     await expect(finalOf({ ask: pending.id, uploads })).rejects.toThrow('is pending, not approved');
     cancelAsk(root, 'img', pending.id);
     await pending.done;
@@ -3613,11 +3619,11 @@ describe('sources and approvals (a software passkey, on a temporary root)', () =
     const asks = { origin, detail: '' };
     const short = await ask(root, 'img', {
       ...asks,
-      action: 'push',
+      action: 'comment',
       title: 'Push fix/x',
       minutes: 0.001,
     });
-    expect(short).toMatchObject({ answer: 'expired', action: 'push' });
+    expect(short).toMatchObject({ answer: 'expired', action: 'comment' });
     const deployed = ask(root, 'img', { ...asks, action: 'deploy', title: 'x' });
     expect(await refusal(deployed)).toMatchObject({ exit: 2 });
     // Closing the session on the page ends its watch: no approval is spent on that.
@@ -4790,7 +4796,7 @@ describe('phone mode: tw pair, paired devices and the LAN listener (on a tempora
    */
   const asking = (pins?: string[]) =>
     startAsk(phoneRoot, 'ph', {
-      action: 'mr',
+      action: 'comment',
       title: 'Open MR',
       detail: 'Closes #31.',
       minutes: 1,
@@ -7454,7 +7460,7 @@ describe('profiles: work and personal, each with its own root, ports, passkey an
 
       const asking = () =>
         startAsk(personalRoot, 'pv', {
-          action: 'mr',
+          action: 'comment',
           title: 'Open the MR into development',
           detail: '',
           minutes: 1,

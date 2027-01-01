@@ -1387,7 +1387,7 @@ async function askInGone(dir: string, what: 'question' | 'approval', s = 'ui-gon
   }
   const title = 'Push the discount fix';
   const minutes = 0.01;
-  const how = { action: 'push', title, detail: 'main, 1 commit', minutes, origin: ORIGIN };
+  const how = { action: 'other', title, detail: 'main, 1 commit', minutes, origin: ORIGIN };
   await ask(dir, 'ui-gone', how);
 }
 

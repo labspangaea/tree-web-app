@@ -382,6 +382,7 @@ type GuardOutput = GuardVerdict[] & { [K in keyof RunOutput]?: undefined };
 /** A run's input, the fields of every chain in one. */
 interface RunInput {
   step?: string;
+  repo?: string;
   pane?: string;
   q?: string;
   option?: string;
@@ -1154,6 +1155,7 @@ const runFields: Spec<Run> = {
   input: orNull(
     isShape<RunInput>({
       step: opt(isString),
+      repo: opt(isString),
       pane: opt(isString),
       q: opt(isString),
       option: opt(isString),
@@ -1426,6 +1428,7 @@ const CHAIN_HELP = {
   run: 'Runs one step of the session in its repo and reads the result from its log.',
   ladder:
     'Runs the session’s steps in order, each as its own run; a step marked ! runs alone. It stops at the first failure.',
+  red: 'Runs the new tests on the code from before the change, where they have to fail, and on the new code.',
   deploy:
     'Waits until dev runs the merge: polls each app’s /version until it contains the commit, or time runs out.',
 };
@@ -6040,9 +6043,7 @@ function renderAsk(li: TimelineLi, a: AskView, was?: AskView['state']) {
   const status = h('p', { class: 'ask-status', role: 'status', 'aria-live': 'polite' });
   const detail = h('div', { class: 'md' });
   detail.append(serverHtml(String(a.detail_html ?? '')));
-  const pins = pending
-    ? pinFolds(a.pins ?? [], (html) => serverHtml(html), $('.ask-card', li))
-    : null;
+  const pins = pending ? pinFolds(a, (html) => serverHtml(html), $('.ask-card', li)) : null;
   const actions = h('div', { class: 'ask-actions' });
   if (pending) {
     if (!onLocalhost()) {
@@ -7865,6 +7866,7 @@ function subject(run: Run) {
   // Non-breaking hyphens: a narrow card breaks between rungs, never inside `menu-http`.
   if (run.chain === 'ladder')
     return (input.rungs ?? []).map((r) => r.replaceAll('-', '‑')).join(' → ');
+  if (run.chain === 'red') return String(input.repo ?? '');
   if (run.chain === 'deploy')
     return (input.apps ?? []).map((a) => `${a.repo}@${sha7(a.target)}`).join(' ');
   return '';
@@ -7906,7 +7908,7 @@ function gist(run: Run, fresh = false) {
       .join(' · ');
   }
   // A save says where it went, a resume where it came from; ▲ when the guard held a file.
-  if (['deploy', 'save', 'resume'].includes(run.chain) && out.result?.level)
+  if (['deploy', 'red', 'save', 'resume'].includes(run.chain) && out.result?.level)
     return levelChip(out.result.level, out.result.text, fresh);
   if (run.chain === 'collect') {
     const repos = (out.repos ?? []).map((r) => `${r.name}@${sha7(r.sha)}`).join(', ');

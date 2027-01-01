@@ -31,8 +31,8 @@
     },
     {
       "name": "runs",
-      "panes": ["repro", "lint", "test", "ci"],
-      "does": "the bug shown first, then the fix proven",
+      "panes": ["repro", "lint", "test", "ci", "red-<repo> (tw red, one per repo)"],
+      "does": "the bug shown first, then the fix proven; tw red on the commit to push: its new tests fail without the change",
       "examples": ["examples/issue-runs.md"]
     },
     {

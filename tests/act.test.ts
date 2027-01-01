@@ -199,7 +199,7 @@ describe('act and read', () => {
     answers.push(run, await ask(`/api/s/${S}/runs/${run}`));
     const end = { exit: 0, ms: 1, left: false, commit: '' };
     answers.push(await ask(`/api/s/${S}/runs/${run}/report`, { seq: 1, end }));
-    const asked = { key: newSecret(), action: 'push', title: 'Push', detail: 'd' };
+    const asked = { key: newSecret(), action: 'comment', title: 'Push', detail: 'd' };
     const id = (await ask(`/api/s/${S}/asks`, asked)) as { ask: string };
     answers.push(id, await ask(`/api/s/${S}/asks/${id.ask}`));
     answers.push(await ask(`/api/s/${S}/read/again?ask=${id.ask}`));

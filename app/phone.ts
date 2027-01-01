@@ -455,7 +455,7 @@ function fillApproval(c: Card) {
   const can = canOf(c);
   c.sig = sigOf(c);
   // Drawn from the card as it was, so a fold open stays open.
-  const pins = pinFolds(a.pins ?? [], (html) => pinHtml(html, c.item.s), c.el);
+  const pins = pinFolds(a, (html) => pinHtml(html, c.item.s), c.el);
   const note = h('p', { class: 'note', role: 'status' });
   const decline = h(
     'button',

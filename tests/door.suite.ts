@@ -27,6 +27,7 @@ import { hostOf } from '../shared/host';
 import { smallerShot } from '../shared/images';
 import type { OnHost } from '../shared/links';
 import { field } from '../shared/narrow';
+import { isRedPlan, type RedEnd, type RedPlan } from '../shared/red';
 import { HTTP } from '../shared/wire';
 import {
   resumeQuery as resumeIt,
@@ -61,19 +62,21 @@ export const refusal = async (asked: Promise<unknown>) => {
 interface App {
   root: string;
   port: number;
+  /** The version the plugin speaks: this one when not given. */
+  contract?: string;
 }
 type Path = `/${string}`;
 type Ask = (path: Path, body?: object) => Promise<unknown>;
 
 /** One signed request; the app's answer must be signed too. */
-async function askOnce({ root, port }: App, path: Path, body?: object) {
+async function askOnce({ root, port, contract = CONTRACT }: App, path: Path, body?: object) {
   const key = readAgentKey(root) ?? '';
   const sent = body instanceof Uint8Array ? body : body && JSON.stringify(body);
   const { href, pathname, search } = new URL(`http://127.0.0.1:${String(port)}${path}`);
   const method = body ? 'POST' : 'GET';
-  const asked = { method, path: pathname + search, port, contract: CONTRACT };
+  const asked = { method, path: pathname + search, port, contract };
   const { n, header } = signRequest(key, asked, sent);
-  const headers = { [AGENT_HEADER.REQUEST]: header, [AGENT_HEADER.CONTRACT]: CONTRACT };
+  const headers = { [AGENT_HEADER.REQUEST]: header, [AGENT_HEADER.CONTRACT]: contract };
   const res = await fetch(href, { method, body: sent, headers, redirect: 'manual' });
   const bytes = await res.arrayBuffer();
   const signature = res.headers.get(AGENT_HEADER.ANSWER) ?? '';
@@ -371,6 +374,33 @@ export const deploy = (
     const end = wait(field(begun, 'apps') as DeployTarget[]);
     return ask(`/api/s/${s}/runs/${String(field(begun, 'run'))}/report`, { seq: 1, end });
   });
+
+/** `tw red`: `prove` is given what the app wants to have run, and where, and says how it went. */
+export async function redBy(
+  ask: Ask,
+  s: string,
+  repo: string,
+  prove: (plan: RedPlan, cwd: string) => RedEnd,
+  keeps?: string,
+  into?: string,
+): Promise<unknown> {
+  const begun = await ask(`/api/s/${s}/runs`, {
+    ...{ chain: 'red', repo, pid: process.pid },
+    ...{ keeps, into },
+  });
+  const plan = field(begun, 'red');
+  if (!isRedPlan(plan)) throw new Error(`no plan: ${JSON.stringify(begun)}`);
+  const end = prove(plan, String(field(begun, 'cwd')));
+  return ask(`/api/s/${s}/runs/${String(field(begun, 'run'))}/report`, { seq: 1, end });
+}
+/** The same of an app that runs for it alone. */
+export const red = (
+  root: string,
+  s: string,
+  repo: string,
+  prove: Parameters<typeof redBy>[3],
+  keeps?: string,
+) => working(root, s, (ask) => redBy(ask, s, repo, prove, keeps));
 
 /**
  * `tw mr --draft`, and `--final` with `uploads`: what the app gives for the text, under the headings
