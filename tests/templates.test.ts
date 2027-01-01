@@ -77,6 +77,14 @@ describe('the shipped templates', () => {
     ]);
   });
 
+  it('given something to build, the wanted behaviour is agreed on after the plan, before any run', () => {
+    const windows = all.find((t) => t.name === 'issue')?.windows ?? [];
+    const names = windows.map((w) => w.name);
+    expect(names.slice(0, 3)).toEqual(['issue', 'plan', 'examples']);
+    expect(names.indexOf('runs')).toBeGreaterThan(2);
+    expect(windows[2]?.decide).toBe('each example that the issue and the code leave open');
+  });
+
   it('name only public skills, and examples that are there; no example is left out', () => {
     const windows = all.flatMap((t) => t.windows);
     for (const x of windows.flatMap((w) => w.skills)) expect(x).toMatch(SKILLS);
