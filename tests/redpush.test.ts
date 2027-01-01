@@ -446,7 +446,15 @@ describe('without a base, the command that is named helps', () => {
   /** Runs the last command of refusal `why`, as it is there. */
   const runs = (why: string) => {
     const command = /git -C .*$/s.exec(why)?.[0] ?? '';
-    const { exitCode, stderr } = Bun.spawnSync(['sh', '-c', command]);
+    const [name, email] = ['t', 't@t'];
+    // Who runs the tests may have no name in git, which a merge needs; and none of their settings count.
+    const { exitCode, stderr } = Bun.spawnSync(['sh', '-c', command], {
+      env: {
+        ...process.env,
+        ...{ GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email },
+        ...{ GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email },
+      },
+    });
     expect({ command, exitCode, said: stderr.toString() }).toMatchObject({ exitCode: 0 });
   };
   const isChecked = async (s: string, ...actions: Action[]) => {
