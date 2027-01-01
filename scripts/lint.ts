@@ -9,7 +9,7 @@
  * - tsc: strict, over app/, shared/, scripts/, tests/ and evals/ (tsconfig.json), and page.ts with the browser's types
  *   instead of Bun's (tsconfig.page.json).
  * - eslint: eslint.config.mjs (no `any`, names, the project selectors, the border around app/ and
- *   shared/, raw strings for named constants, numbers that are not named constants outside tests, unawaited test assertions).
+ *   shared/, raw strings for named constants, numbers that are not named constants outside tests, unawaited test assertions, and in tests: replaced modules, skipped tests).
  * - prettier: `--check` with .prettierrc.json over the files
  *   PRETTIER names, the one place the scope is written: the code and config. Not markdown (written
  *   by hand for people), what a tool writes in its own format (bun.lock, .jscpd-baseline.json) or

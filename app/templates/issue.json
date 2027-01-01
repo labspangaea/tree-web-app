@@ -18,6 +18,13 @@
       ]
     },
     {
+      "name": "examples",
+      "panes": ["examples"],
+      "does": "what the code does today, and the wanted behaviour as Given/When/Then; the tests come from these, before the code",
+      "decide": "each example that the issue and the code leave open",
+      "examples": ["examples/issue-examples.md"]
+    },
+    {
       "name": "screens",
       "panes": ["screens (tw shot)"],
       "does": "the screens before the change, and later after it; drop this item when no screen changes"
