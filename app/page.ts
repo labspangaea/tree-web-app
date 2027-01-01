@@ -44,6 +44,7 @@ import {
   type PendingItem,
   type PendingList,
 } from './client';
+import { LINE, lineOf, type LineState, type LiveView } from './live';
 import { splitCommand } from './paste';
 import {
   arrayOf,
@@ -609,6 +610,7 @@ interface Api {
   commits: (s: string, shas: string[]) => Promise<Partial<Record<string, ShaHit>>>;
   runs: (s: string) => Promise<Run[]>;
   run: (s: string, id: string) => Promise<Run>;
+  live: (s: string) => Promise<{ live: LiveView | null }>;
   pending: (s: string) => Promise<PendingList>;
   preview: (s: string, pane: string, q: string) => Promise<PendingPreview>;
   event: (s: string, body: EventBody) => Promise<EventResult>;
@@ -918,6 +920,8 @@ interface PageState {
   runs: Map<string, Run>;
   asks: Map<string, { record: AskView | null; li: TimelineLi }>;
   pending: PendingState;
+  /** Undefined until it is read. */
+  live: LiveView | null | undefined;
   cards: Map<string, RunCardLi>;
   openCards: Set<string>;
   quote: Quote | null;
@@ -1255,6 +1259,25 @@ const isChangesList = isShape<ChangesList>({
   failed: opt(arrayOf(isRepoNote)),
 });
 const isReposEvent = isShape<{ s: string }>({ s: isString });
+const isLiveView = isShape<LiveView>({
+  sign: isNumber,
+  open: isBoolean,
+  count: isNumber,
+  text: opt(isString),
+  at: opt(isNumber),
+  last: opt(isString),
+  asked: opt(
+    isShape<NonNullable<LiveView['asked']>>({
+      what: isKeyOf({ permission: true, question: true }),
+      at: isNumber,
+    }),
+  ),
+  end: opt(isShape<NonNullable<LiveView['end']>>({ how: isString, at: isNumber })),
+});
+const isLiveEvent = isShape<{ s: string; live: LiveView | null }>({
+  s: isString,
+  live: orNull(isLiveView),
+});
 const isFsEvent = isShape<FsEvent>({ path: isString, gone: opt(isLiteral(true)) });
 const isChangesEvent = isShape<ChangesEvent>({
   ...fileChangesFields,
@@ -1402,6 +1425,7 @@ setInterval(() => {
   for (const el of $$('[data-since]')) el.textContent = `running · ${elapsed(el.dataset.since)}`;
   for (const el of $$('[data-tick]')) el.textContent = elapsed(el.dataset.tick);
   for (const el of $$('[data-ago]')) el.textContent = ago(el.dataset.ago!);
+  renderLine();
 }, MS_PER_SECOND);
 
 /**
@@ -1963,6 +1987,7 @@ const api: Api = {
   run: (s, id) => call(`${sPath(s)}/runs/${enc(id)}`, isRun),
   // What waits on the user, in order; and what each option of one ❓ would redraw.
   pending: (s) => call(`${sPath(s)}/pending`, isPendingList),
+  live: (s) => call(`${sPath(s)}/live`, isShape({ live: orNull(isLiveView) })),
   preview: (s, pane, q) =>
     call(`${sPath(s)}/pending/preview${query({ pane, q })}`, isPendingPreview),
   event: (s, body) => post(`${sPath(s)}/event`, isEventResult, body),
@@ -2039,6 +2064,7 @@ const state: PageState = {
   runs: new Map(),
   asks: new Map(), // ask id → {record, li} (approvals Claude asked for)
   pending: freshPending(), // what waits on you: the bell's count and Waiting on you's items
+  live: undefined, // what the agent's hooks reported, for the line under every window
   cards: new Map(), // run id → its timeline entry
   openCards: new Set(),
   quote: null,
@@ -2664,6 +2690,7 @@ function resetSession() {
     quote: null,
     unseen: 0,
     pending: freshPending(),
+    live: undefined,
   });
   resetWaiting();
   state.msgs.clear();
@@ -2730,6 +2757,7 @@ async function openSession(
     state.chatLoaded = true;
     appendEntries(chat.entries, true);
     loadPending(); // the bell, on every window
+    loadLive();
     loadChanges(); // the session bar's summary needs it on every window
     showWindow(pickWindow(opts.w), { history: 'replace' });
   } catch (err) {
@@ -3124,16 +3152,21 @@ function yoursLine(): Node {
   );
 }
 
+/** The steps that go on now; of a ladder its rung. */
+function runningWork(): Run[] {
+  const busy = [...state.runs.values()].filter(
+    (r) => r.state === 'running' && WORK_CHAINS.has(r.chain),
+  );
+  return busy.filter((r) => !busy.some((x) => x.parent === r.id));
+}
+
 /** Drawn again only when what it shows changes: the times tick by themselves. */
 function renderProgress() {
   const box = $('#progress')!;
   if (box.hidden) return;
   const items = windowInfo(PROGRESS_ID)?.items ?? [];
   const runs = lastRuns();
-  const busy = [...state.runs.values()].filter(
-    (r) => r.state === 'running' && WORK_CHAINS.has(r.chain),
-  );
-  const running = busy.filter((r) => !busy.some((x) => x.parent === r.id)); // a ladder: its rung
+  const running = runningWork();
   const yours = state.pending.items.filter(onYou).map(itemKey);
   const key = JSON.stringify([
     state.s,
@@ -6796,18 +6829,64 @@ function loadPending() {
 
 const line = $('#line')!;
 const lineGo = $('#line-go')!;
-/** Whose turn it is, under every window. Empty until the bell is read, so nothing moves then. */
+const LINE_WORDS: Record<LineState, [string, string]> = {
+  [LINE.TERMINAL]: ['!', 'Terminal'],
+  [LINE.TURN]: ['!', 'Your turn'],
+  [LINE.SILENT]: ['?', 'Silent'],
+  [LINE.WORKING]: ['>', 'Working'],
+  [LINE.IDLE]: ['=', 'Idle'],
+};
+const lineNow = () => {
+  const running = runningWork();
+  const last = running.at(-1);
+  const run = last && {
+    text: `step ${runName(last)}`,
+    at: Date.parse(last.started ?? '') || Date.now(),
+    count: running.length,
+  };
+  return lineOf({ live: state.live ?? null, bell: state.pending.count, run }, Date.now());
+};
+/** Whose turn it is, under every window. Empty until both are read, so nothing moves then. */
 function renderLine() {
+  const shown = !!current() && state.pending.loaded && state.live !== undefined;
   line.hidden = !current();
-  const { count, loaded } = state.pending;
-  const turn = count > 0;
-  const text = turn ? `${plural(count, 'thing')} in the bell` : 'nothing reported yet';
-  line.dataset.state = !loaded ? '' : turn ? 'turn' : 'idle';
-  $('.line-word', line)!.textContent = !loaded ? '' : turn ? '! YOUR TURN' : '= IDLE';
+  const { state: is, text, since, ago: ended, count } = lineNow();
+  const was = line.dataset.state;
+  const put = (sel: string, value: string) => {
+    const el = $(sel, line)!;
+    if (el.textContent !== value) el.textContent = value;
+    el.hidden = !value;
+  };
+  line.dataset.state = shown ? is : '';
+  const [mark, word] = LINE_WORDS[is];
+  const turn = is === LINE.TURN;
+  const clockText = since === undefined ? '' : elapsed(new Date(since).toISOString());
+  const doing = (windowInfo(PROGRESS_ID)?.items ?? []).find((x) => x.status === PROGRESS.DOING);
+  const said = ended === undefined ? text : `${text} ${ago(new Date(ended).toISOString())}`;
+  put('.line-word', shown ? `${mark} ${word.toUpperCase()}` : '');
+  put('.line-step', shown && is === LINE.WORKING ? (doing?.item ?? '') : '');
   // The button stays the same one while the count changes, so it keeps the focus.
-  lineGo.hidden = $('#line-hint')!.hidden = !turn;
-  $('#line-text')!.hidden = turn;
-  (turn ? lineGo : $('#line-text')!).textContent = loaded ? text : '';
+  put('#line-go', shown && turn ? text : '');
+  put('#line-text', shown && !turn ? said : '');
+  put('.line-time', shown && clockText && is === LINE.TERMINAL ? `${clockText} ago` : clockText);
+  put('.line-more', shown && count ? plural(count, 'run') : '');
+  $('#line-hint')!.hidden = !shown || !turn;
+  // A change of state alone is read out, never the clock; the bell says itself what came in.
+  if (!shown || !was || was === is) return;
+  const quiet = turn || (is === LINE.IDLE && ended === undefined);
+  const plain = is === LINE.WORKING ? word : `${word}: ${text}`;
+  $('#line-live')!.textContent = quiet ? '' : plain;
+}
+function onLive(live: LiveView | null) {
+  state.live = live;
+  // What runs can change many times a second: the line follows once a second, a new state at once.
+  if (lineNow().state !== line.dataset.state) renderLine();
+}
+async function loadLive() {
+  const { s, gen } = state;
+  if (!s) return;
+  const read = await api.live(s).catch(noteFetchError);
+  if (state.gen === gen) onLive(read ? read.live : (state.live ?? null));
 }
 
 /** The bell's count. A change crossfades in place, the new number from 0.97 (opacity only, reduced). */
@@ -9488,6 +9567,11 @@ function connect() {
     const data = parse(ev.data);
     if (isReposEvent(data)) onRepos(data.s);
   });
+  es.addEventListener('live', (ev: MessageEvent<string>) => {
+    heard();
+    const data = parse(ev.data);
+    if (isLiveEvent(data) && data.s === state.s) onLive(data.live);
+  });
   es.addEventListener('error', () => {
     if (state.conn === 'live' || state.conn === 'connecting') setConn('reconnecting');
     probe();
@@ -9511,6 +9595,7 @@ function resync() {
   if (!current()) return;
   loadChat();
   loadPending();
+  loadLive();
   loadWindows();
   // A run seen running may have ended (a long chain's end adds no chat line), and one awaiting a
   // summary is fetched again. A summary on any other run comes with its chat line, which loadChat

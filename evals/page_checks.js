@@ -6157,6 +6157,115 @@ async (page) => {
     },
   );
 
+  await check(
+    'The line says what Claude does as its hooks report it: WORKING with the step in progress, what runs, for how long and how many, the same after a reload; TERMINAL with how long ago it asked; SILENT with the last thing seen once 5 minutes bring no sign; IDLE once it has finished. Its edge marches only while it works, and not under reduced motion; a screen reader hears a change of state and not the clock; at 390 px it keeps the state, what runs and the time',
+    async () => {
+      const r = {};
+      const tell = (word) =>
+        page.evaluate(
+          ([x, text]) =>
+            pageFetch(`/api/s/${x}/event`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ kind: 'text', text }),
+            }).then((y) => y.status),
+          [s, `Status check: live ${word}`],
+        );
+      const edge = () =>
+        page.evaluate(() => {
+          const { content, animationName } = getComputedStyle(document.querySelector('#line'), '::before');
+          return content === 'none' ? 'none' : animationName;
+        });
+      const isState = (state) => (x) => x.state === state;
+      try {
+        await inGone('open');
+        await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+        await page.goto(`${base}/?s=ui-gone`);
+        await lineUntil((x) => x.state !== '');
+        await answerGone();
+        r.before = await lineUntil(isState('idle'));
+        await tell('work');
+        r.work = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text) && x.step !== '');
+        r.edge = await edge();
+        await shot('line-working');
+        r.spoken = await page.evaluate(async () => {
+          let n = 0;
+          const o = new MutationObserver((list) => (n += list.length));
+          o.observe(document.querySelector('#line-live'), { childList: true, characterData: true, subtree: true });
+          await new Promise((done) => setTimeout(done, 2500));
+          o.disconnect();
+          return n;
+        });
+        await page.reload();
+        r.again = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        r.still = await edge();
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.waitForTimeout(300);
+        r.narrow = await lineNow();
+        await shot('line-working-narrow');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await tell('permission');
+        r.asked = await lineUntil(isState('terminal'));
+        await shot('line-terminal');
+        await tell('batch');
+        await lineUntil(isState('working'));
+        await tell('work');
+        await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        // The page's clock goes 6 minutes on.
+        await page.evaluate(() => {
+          const now = Date.now.bind(Date);
+          Date.now = () => now() + 6 * 60000;
+        });
+        r.silent = await lineUntil(isState('silent'));
+        r.silentEdge = await edge();
+        await shot('line-silent');
+        await page.reload();
+        await lineUntil(isState('working'));
+        await tell('stop');
+        r.done = await lineUntil(isState('idle'));
+        await shot('line-idle');
+      } finally {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await inGone('close');
+        await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+      }
+      const whole = (x) => x.below && x.inView && !x.cut;
+      const works = (x) =>
+        x.word === '> WORKING' && x.text === 'run the app’s tests' && /^\d+:\d\d$/.test(x.time) && whole(x);
+      return {
+        passed:
+          r.before.ok &&
+          works(r.work) &&
+          r.work.step === 'Step 2: app' &&
+          r.work.more === '2 runs' &&
+          r.work.button === 0 &&
+          r.work.said === 'Working' &&
+          r.spoken === 0 &&
+          r.edge === 'march-bg' &&
+          r.still === 'none' &&
+          works(r.again) &&
+          r.again.said === '' &&
+          works(r.narrow) &&
+          r.narrow.step === '' &&
+          r.narrow.more === '' &&
+          r.asked.word === '! TERMINAL' &&
+          r.asked.text === 'asked for permission there' &&
+          /^\d+:\d\d ago$/.test(r.asked.time) &&
+          r.asked.said === 'Terminal: asked for permission there' &&
+          r.silent.word === '? SILENT' &&
+          /^no sign for 6 min, last: run the app’s tests$/.test(r.silent.text) &&
+          r.silentEdge === 'none' &&
+          r.done.word === '= IDLE' &&
+          r.done.text === 'finished just now' &&
+          r.done.said === 'Idle: finished',
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
   // What a fresh load shows for a session that isn't open, here and after the sessions close.
   const linkState = () =>
     page.evaluate(() => {

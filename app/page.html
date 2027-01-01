@@ -2512,7 +2512,8 @@
       }
       /* Exactly the composer's width (a wider strip would need overflow: hidden, which clips the run
    buttons' tooltips), so the dashes move by background-position: a 2 px strip, cheap to paint. */
-      .composer[data-guarding]::before {
+      .composer[data-guarding]::before,
+      .line[data-state='working']::before {
         content: '';
         position: absolute;
         inset: 0 0 auto;
@@ -2556,20 +2557,50 @@
         font: var(--t-xs) / 1.5 var(--mono);
         white-space: nowrap;
       }
-      .line-word {
+      .line-word,
+      .line-time,
+      .line-more {
         flex: none;
+      }
+      .line-word {
         font-weight: 600;
       }
+      .line-step,
       .line-text {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .line[data-state='turn'] {
+      .line-step {
+        flex: 0 1 auto;
+        max-width: 30%;
+      }
+      .line-step,
+      .line-time,
+      .line-more {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .line[data-state='working'],
+      .line[data-state='silent'] {
+        color: var(--ink);
+      }
+      .line[data-state='working'] .line-word {
+        color: var(--accent);
+      }
+      .line[data-state='silent'] {
+        background: var(--amber-bg);
+      }
+      .line[data-state='silent'] .line-word {
+        color: var(--amber);
+      }
+      .line[data-state='turn'],
+      .line[data-state='terminal'] {
         background: var(--oxide-bg);
         color: var(--ink);
       }
-      .line[data-state='turn'] .line-word {
+      .line[data-state='turn'] .line-word,
+      .line[data-state='terminal'] .line-word {
         color: var(--oxide);
       }
       .line-go {
@@ -3907,7 +3938,9 @@
         .sbar .keys-btn,
         .seg-long,
         .ch-sum-long,
-        .line-hint {
+        .line-hint,
+        .line-step,
+        .line-more {
           display: none;
         }
       }
@@ -4257,7 +4290,8 @@
         .pane-h[data-busy]::after,
         .card[data-busy]::after,
         .mstat[data-busy]::after,
-        .composer[data-guarding]::before {
+        .composer[data-guarding]::before,
+        .line[data-state='working']::before {
           animation: none;
         }
         /* The guard's check fades in; its clock still counts (text, not motion). */
@@ -4582,10 +4616,14 @@
 
     <footer id="line" class="line" aria-label="Whose turn it is" hidden>
       <span class="line-word"></span>
+      <span class="line-step"></span>
       <span id="line-text" class="line-text"></span>
       <button id="line-go" class="line-text line-go" type="button" hidden></button>
       <span id="line-hint" class="line-hint" hidden>click opens it</span>
+      <span class="line-time"></span>
+      <span class="line-more"></span>
     </footer>
+    <span id="line-live" class="sr" role="status"></span>
 
     <div id="tip" class="tip" popover="manual" role="tooltip"></div>
 

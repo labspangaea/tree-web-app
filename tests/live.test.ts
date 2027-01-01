@@ -1,0 +1,427 @@
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bun:test';
+import { chmodSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { LINE, lineOf, liveTracker, type LiveReport } from '../app/live';
+import { CODE, CONTRACT, pickContract } from '../shared/contract';
+import { field } from '../shared/narrow';
+import { AppError, askApp } from './door.suite';
+import { stubbed } from './stubbed';
+import { FAKE_PAT, appOf, freePort, holding, pageTokenOf, until, write } from './testkit';
+
+/** The line under every window: what the agent's hooks report, and which of its five states that is. */
+
+setDefaultTimeout(20_000);
+const S = 'l-1';
+const START = 1_800_000_000_000;
+const MIN = 60;
+const TURN = { turn: 't1' };
+type Told = Partial<Omit<LiveReport, 'event' | 'at'>>;
+type Besides = Partial<Omit<Parameters<typeof lineOf>[0], 'live'>>;
+
+/** One conversation on `S`, with a clock of its own: `tell` and `at` take seconds since its start. */
+function conversation() {
+  const live = liveTracker();
+  live.bind('c1', S, START);
+  return {
+    live,
+    tell: (sec: number, event: LiveReport['event'], more: Told = {}) =>
+      live.report('c1', { event, at: START + sec * 1000, ...more }, START + sec * 1000),
+    /** The report of second `sec`, which arrives only at `heard`. */
+    late: (sec: number, heard: number, event: LiveReport['event'], more: Told = {}) =>
+      live.report('c1', { event, at: START + sec * 1000, ...more }, START + heard * 1000),
+    at: (sec: number, more: Besides = {}) =>
+      lineOf({ live: live.of(S), bell: 0, ...more }, START + sec * 1000),
+  };
+}
+const since = (sec: number) => START + sec * 1000;
+const call = (id: string, text: string, more: Told = {}) => ({ ...TURN, call: id, text, ...more });
+
+describe('the state table, row by row', () => {
+  it('WORKING names what runs, since when and how many, from the prompt until Claude has finished', () => {
+    const c = conversation();
+    c.tell(0, 'prompt', TURN);
+    expect(c.at(2)).toEqual({ state: LINE.WORKING, text: 'thinking or writing', since: since(0) });
+    c.tell(3, 'start', call('a', 'run the app’s tests'));
+    expect(c.at(9)).toEqual({ state: LINE.WORKING, text: 'run the app’s tests', since: since(3) });
+    c.tell(10, 'start', call('b', 'reads app/live.ts'));
+    c.tell(11, 'start', call('c', 'helper: look at the page'));
+    expect(c.at(12)).toMatchObject({ text: 'helper: look at the page', count: 3 });
+    c.tell(13, 'end', { ...TURN, call: 'c' });
+    c.tell(13, 'end', { ...TURN, call: 'b' });
+    expect(c.at(14)).toEqual({ state: LINE.WORKING, text: 'run the app’s tests', since: since(3) });
+    c.tell(20, 'end', { ...TURN, call: 'a' });
+    c.tell(21, 'stop', { ...TURN, tasks: [] });
+    expect(c.at(200)).toEqual({ state: LINE.IDLE, text: 'finished', ago: since(21) });
+  });
+
+  it('WORKING goes on after the turn while a command works in the background, until its end is told', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'build the app'));
+    c.tell(1, 'end', { ...TURN, call: 'a', task: 'bg1' });
+    c.tell(2, 'stop', { ...TURN, tasks: [{ id: 'bg1' }] });
+    expect(c.at(60)).toEqual({ state: LINE.WORKING, text: 'build the app', since: since(0) });
+    // The same turn's id comes again, as Claude Code sends it.
+    c.tell(90, 'prompt', { ...TURN, task: 'bg1' });
+    expect(c.at(91)).toMatchObject({ state: LINE.WORKING, text: 'thinking or writing' });
+    c.tell(95, 'stop', { ...TURN, tasks: [] });
+    expect(c.at(96)).toMatchObject({ state: LINE.IDLE, text: 'finished' });
+  });
+
+  it('WORKING ends with a cancelled turn, also what ran in it', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'run the app’s tests'));
+    c.tell(5, 'interrupt', TURN);
+    expect(c.at(65)).toEqual({ state: LINE.IDLE, text: 'cancelled', ago: since(5) });
+  });
+
+  it('WORKING ends with the conversation', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'run the app’s tests'));
+    c.tell(5, 'close');
+    expect(c.at(65)).toEqual({ state: LINE.IDLE, text: 'the conversation ended', ago: since(5) });
+  });
+
+  it('IDLE says that nothing was reported yet, and ends with a new prompt', () => {
+    const c = conversation();
+    expect(c.at(1)).toEqual({ state: LINE.IDLE, text: 'nothing reported yet' });
+    expect(lineOf({ live: null, bell: 0 }, START)).toEqual({
+      state: LINE.IDLE,
+      text: 'nothing reported yet',
+    });
+    c.tell(2, 'stop', { ...TURN, tasks: [] });
+    c.tell(30, 'prompt', { turn: 't2' });
+    expect(c.at(31).state).toBe(LINE.WORKING);
+  });
+
+  it('SILENT after 5 minutes without a sign, with the last thing seen, until any sign', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'run the app’s tests'));
+    expect(c.at(5 * MIN - 1).state).toBe(LINE.WORKING);
+    expect(c.at(5 * MIN)).toEqual({
+      state: LINE.SILENT,
+      text: 'no sign for 5 min, last: run the app’s tests',
+    });
+    expect(c.at(600 * MIN).text).toStartWith('no sign for 600 min');
+    c.tell(601 * MIN, 'start', call('b', 'reads app/live.ts'));
+    expect(c.at(601 * MIN + 1)).toMatchObject({ state: LINE.WORKING, count: 2 });
+  });
+
+  it('SILENT also while Claude only thinks or a background command works, never once it has finished', () => {
+    const c = conversation();
+    c.tell(0, 'prompt', TURN);
+    expect(c.at(6 * MIN)).toEqual({ state: LINE.SILENT, text: 'no sign for 6 min' });
+    c.tell(7 * MIN, 'stop', { ...TURN, tasks: [{ id: 'bg1', text: 'build the app' }] });
+    expect(c.at(13 * MIN)).toMatchObject({
+      state: LINE.SILENT,
+      text: 'no sign for 6 min, last: build the app',
+    });
+    c.tell(14 * MIN, 'stop', { ...TURN, tasks: [] });
+    expect(c.at(60 * MIN).state).toBe(LINE.IDLE);
+  });
+
+  it('YOUR TURN while the bell counts something, before SILENT, WORKING and IDLE', () => {
+    const c = conversation();
+    expect(c.at(1, { bell: 1 })).toEqual({ state: LINE.TURN, text: '1 thing in the bell' });
+    c.tell(2, 'start', call('a', 'run the app’s tests'));
+    expect(c.at(3, { bell: 2 })).toEqual({ state: LINE.TURN, text: '2 things in the bell' });
+    expect(c.at(10 * MIN, { bell: 2 }).state).toBe(LINE.TURN);
+    expect(c.at(3).state).toBe(LINE.WORKING);
+  });
+
+  const ends: [string, LiveReport['event'], Told][] = [
+    ['the end of that call', 'end', { ...TURN, call: 'a' }],
+    ['the end of its batch, all that comes after a no', 'batch', TURN],
+    ['a new prompt', 'prompt', { turn: 't2' }],
+    ['Claude finishing', 'stop', { ...TURN, tasks: [] }],
+    ['a cancelled turn', 'interrupt', TURN],
+    ['the end of the conversation', 'close', {}],
+  ];
+  it.each(ends)('TERMINAL from a permission question until %s', (_what, event, more) => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'push the branch'));
+    c.tell(6, 'permission', TURN);
+    const asked = { state: LINE.TERMINAL, text: 'asked for permission there', since: since(6) };
+    expect(c.at(46)).toEqual(asked);
+    // Before YOUR TURN and SILENT: nothing else goes on until it is answered there.
+    expect(c.at(60 * MIN, { bell: 3 })).toEqual(asked);
+    c.tell(60 * MIN, event, more);
+    expect(c.at(60 * MIN + 1).state).not.toBe(LINE.TERMINAL);
+  });
+
+  it('TERMINAL while a question of Claude is open there', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'asks a question', { asks: true }));
+    expect(c.at(40, { bell: 1 })).toEqual({
+      state: LINE.TERMINAL,
+      text: 'asked a question there',
+      since: since(0),
+    });
+    c.tell(50, 'end', { ...TURN, call: 'a' });
+    expect(c.at(51).state).toBe(LINE.WORKING);
+  });
+
+  it('TERMINAL stays while a call next to the asked one ends, and with a helper’s only until the helper goes on', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'push the branch'));
+    c.tell(0, 'start', call('b', 'reads app/live.ts'));
+    c.tell(6, 'permission', TURN);
+    c.tell(7, 'end', { ...TURN, call: 'b' });
+    expect(c.at(8).state).toBe(LINE.TERMINAL);
+    c.tell(9, 'end', { ...TURN, call: 'a' });
+    c.tell(10, 'start', call('h', 'helper: look at the page'));
+    c.tell(11, 'start', call('x', 'opens the page', { helper: 'h1' }));
+    c.tell(17, 'permission', TURN);
+    expect(c.at(18).state).toBe(LINE.TERMINAL);
+    c.tell(19, 'batch', { ...TURN, helper: 'h1' });
+    expect(c.at(20)).toMatchObject({ state: LINE.WORKING, text: 'helper: look at the page' });
+  });
+});
+
+describe('a step of `tw run`', () => {
+  const run = { text: 'step app-tests', at: START, count: 1 };
+  it('shows as WORKING where no hooks report, and after the bell', () => {
+    expect(lineOf({ live: null, bell: 0, run }, START + 1000)).toEqual({
+      state: LINE.WORKING,
+      text: 'step app-tests',
+      since: START,
+    });
+    expect(lineOf({ live: null, bell: 1, run }, START).state).toBe(LINE.TURN);
+  });
+
+  it('counts as a sign: the line names the command and never turns SILENT', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'run the app’s tests'));
+    expect(c.at(30 * MIN, { run })).toMatchObject({
+      state: LINE.WORKING,
+      text: 'run the app’s tests',
+    });
+  });
+});
+
+describe('reports in any order', () => {
+  it('an end before its start leaves nothing running', () => {
+    const c = conversation();
+    c.tell(0, 'prompt', TURN);
+    c.tell(2, 'end', { ...TURN, call: 'a' });
+    c.late(1, 2, 'start', call('a', 'reads app/live.ts'));
+    expect(c.at(3).text).toBe('thinking or writing');
+  });
+
+  it('each report sent twice changes nothing', () => {
+    const once = conversation();
+    const twice = conversation();
+    const told: [number, LiveReport['event'], Told][] = [
+      [0, 'prompt', TURN],
+      [1, 'start', call('a', 'build the app')],
+      [2, 'end', { ...TURN, call: 'a', task: 'bg1' }],
+      [3, 'start', call('b', 'reads app/live.ts')],
+      [4, 'permission', TURN],
+      [5, 'end', { ...TURN, call: 'b' }],
+      [6, 'batch', TURN],
+      [7, 'stop', { ...TURN, tasks: [{ id: 'bg1' }] }],
+      [8, 'prompt', { ...TURN, task: 'bg1' }],
+      [9, 'stop', { ...TURN, tasks: [] }],
+    ];
+    for (const [sec, event, more] of told) {
+      once.tell(sec, event, more);
+      twice.tell(sec, event, more);
+      twice.tell(sec, event, more);
+      expect([event, twice.at(sec)]).toEqual([event, once.at(sec)]);
+    }
+  });
+
+  it('a Stop, a start or a permission of an older turn is ignored', () => {
+    const c = conversation();
+    c.tell(0, 'prompt', TURN);
+    c.tell(10, 'prompt', { turn: 't2' });
+    c.late(9, 11, 'stop', { ...TURN, tasks: [] });
+    expect(c.at(12).state).toBe(LINE.WORKING);
+    c.tell(20, 'stop', { turn: 't2', tasks: [] });
+    c.late(8, 21, 'start', call('a', 'reads app/live.ts'));
+    c.late(19, 21, 'permission', { turn: 't2' });
+    c.late(10, 21, 'prompt', { turn: 't2' });
+    expect(c.at(22)).toMatchObject({ state: LINE.IDLE, text: 'finished' });
+  });
+
+  it('a helper’s calls go with it, and one in the background outlives the turn', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('h', 'helper: look at the page'));
+    c.tell(1, 'end', { ...TURN, call: 'h', task: 'h1' });
+    c.tell(2, 'start', call('x', 'opens the page', { helper: 'h1' }));
+    c.tell(3, 'stop', { ...TURN, tasks: [{ id: 'h1' }] });
+    expect(c.at(4)).toMatchObject({ state: LINE.WORKING, text: 'opens the page', count: 2 });
+    c.tell(5, 'start', call('y', 'reads app/page.ts', { helper: 'h1' }));
+    c.tell(6, 'helper-end', { helper: 'h1' });
+    expect(c.at(7)).toMatchObject({ state: LINE.IDLE, text: 'finished' });
+  });
+
+  it('a time in the future counts as now, so the line still turns SILENT', () => {
+    const c = conversation();
+    c.late(1_000_000, 1, 'start', call('a', 'run the app’s tests'));
+    expect(c.at(2)).toMatchObject({ since: since(1) });
+    expect(c.at(6 * MIN).state).toBe(LINE.SILENT);
+  });
+
+  it('keeps no endless list of calls', () => {
+    const c = conversation();
+    for (let i = 0; i < 1000; i++) c.tell(1, 'start', call(`a${String(i)}`, 'reads a file'));
+    expect(c.at(2).count).toBe(100);
+  });
+});
+
+describe('which session a conversation is on', () => {
+  it('each session has its own line, and a conversation that names none reports nothing', () => {
+    const live = liveTracker();
+    const start = (id: string, text: string) =>
+      live.report(id, { event: 'start', at: START, ...call('a', text) }, START);
+    live.bind('c1', 'l-1', START);
+    live.bind('c2', 'l-2', START);
+    expect(start('c1', 'one')).toBe('l-1');
+    expect(start('c2', 'two')).toBe('l-2');
+    expect(start('c3', 'three')).toBeUndefined();
+    const text = (s: string) => lineOf({ live: live.of(s), bell: 0 }, START).text;
+    expect(['l-1', 'l-2', 'l-3'].map(text)).toEqual(['one', 'two', 'nothing reported yet']);
+  });
+
+  it('the session it named last wins, with what runs; another conversation there takes the line over', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'run the app’s tests'));
+    expect(c.live.bind('c1', 'l-2', START)).toEqual([S, 'l-2']);
+    expect(c.at(1).text).toBe('nothing reported yet');
+    expect(lineOf({ live: c.live.of('l-2'), bell: 0 }, START).text).toBe('run the app’s tests');
+    expect(c.live.bind('c1', 'l-2', START)).toEqual([]);
+    expect(c.live.bind('c9', 'l-2', START)).toEqual(['l-2']);
+    expect(c.live.of('l-2')).toMatchObject({ count: 0 });
+    expect(c.tell(2, 'end', { ...TURN, call: 'a' })).toBeUndefined();
+  });
+});
+
+describe('POST /api/live and what the page gets', () => {
+  const { root, stub, start, serve, clean } = stubbed();
+  const asked = join(stub, 'asked');
+  let page: ReturnType<typeof serve>;
+  beforeAll(async () => {
+    for (const s of ['l-1', 'l-2']) await start(s);
+    // Each program that could ask a model leaves a note.
+    const NOTE = `#!/bin/sh\necho x >>'${asked}'\n`;
+    write(stub, { 'noting-judge': `${NOTE}exec '${join(stub, 'judge')}' "$@"\n`, claude: NOTE });
+    for (const f of ['noting-judge', 'claude']) chmodSync(join(stub, f), 0o755);
+    process.env.TREE_WEB_JUDGE = join(stub, 'noting-judge');
+    process.env.PATH = `${stub}:${process.env.PATH ?? ''}`;
+    page = serve();
+  });
+  afterAll(() => {
+    page.server.stop();
+    clean();
+  });
+
+  const tell = (body: object) =>
+    askApp({ root, port: Number(page.env.TREE_WEB_PORT) }, '/api/live', {
+      conversation: 'c1',
+      at: Date.now(),
+      ...body,
+    });
+  const answer = (body: object) =>
+    tell(body).then(
+      () => 'ok',
+      (err: unknown) => (err instanceof AppError ? err.code : String(err)),
+    );
+  const live = async (s: string) => field(await page.get(`s/${s}/live`), 'live');
+  const STARTED = { event: 'start', turn: 't1', call: 'a' };
+
+  it('the contract has it since 1.1', () => {
+    expect(pickContract([CONTRACT], ['1.1'])).toBe('1.1');
+  });
+
+  it('a report reaches the page at once, and a page that loads later reads the same', async () => {
+    expect(await live('l-1')).toBeNull();
+    await tell({ event: 'session', session: 'l-1' });
+    const { told, end } = await page.events('event: live');
+    await tell({ ...STARTED, text: 'run the app’s tests' });
+    expect(await told()).toBe(true);
+    await end();
+    expect(await live('l-1')).toMatchObject({ text: 'run the app’s tests', count: 1 });
+    expect(await live('l-2')).toBeNull();
+  });
+
+  it('a secret is cut out of a sentence before it is kept, also one at the end of a long one', async () => {
+    await tell({ ...STARTED, call: 'b', text: `log in with\n ${FAKE_PAT} now` });
+    const text = String(field(await live('l-1'), 'text'));
+    expect(text).toMatch(/^log in with \[REDACTED:[\w-]+\] now$/);
+    await tell({ ...STARTED, call: 'c', text: `${'x '.repeat(95)}${FAKE_PAT}` });
+    const long = String(field(await live('l-1'), 'text'));
+    expect(long.length).toBe(200);
+    expect(long).not.toContain(FAKE_PAT.slice(0, 8));
+    await tell({
+      event: 'stop',
+      turn: 't1',
+      tasks: [{ id: 'bg1', text: `waits for ${FAKE_PAT}` }],
+    });
+    expect(JSON.stringify(await live('l-1'))).not.toContain(FAKE_PAT);
+  });
+
+  it('refuses what is not a report: a field too many, one missing, a bad id, a text too long, too big a body', async () => {
+    const good = { ...STARTED, call: 'z', text: 'reads a file' };
+    for (const bad of [
+      { ...good, command: 'cat .env' },
+      { event: 'stop', turn: 't1', tasks: [], answer: 'the last answer' },
+      { ...good, text: undefined },
+      { ...good, text: ' ' },
+      { ...good, text: 'x'.repeat(2001) },
+      { ...good, call: '../x' },
+      { ...good, turn: 7 },
+      { ...good, at: '2027-01-02' },
+      { ...good, at: -1 },
+      { ...good, conversation: 'a b' },
+      { ...good, event: 'toString' },
+      { event: 'stop', turn: 't1', tasks: Array.from({ length: 101 }, () => ({ id: 'x' })) },
+      { event: 'session', session: '../l-1' },
+    ])
+      expect([bad, await answer(bad)]).toEqual([bad, CODE.USAGE]);
+    const big = { ...good, text: 'x'.repeat(70_000) };
+    await expect(tell(big)).rejects.toThrow('the body is over 64 KB');
+    expect(await answer(good)).toBe('ok');
+  });
+
+  it('a conversation that named no open session gets a 404, and so does a session that is not there', async () => {
+    const other = { conversation: 'c7' };
+    expect(await answer({ ...STARTED, ...other, text: 'reads a file' })).toBe(CODE.NONE);
+    expect(await answer({ event: 'session', session: 'l-9', ...other })).toBe(CODE.NONE);
+  });
+
+  it('nothing of it is on the disk, in the brief or in the watch', async () => {
+    const SAID = 'a sentence for the eyes only';
+    await tell({ ...STARTED, turn: 't2', call: 'd', text: SAID });
+    expect(field(await live('l-1'), 'text')).toBe(SAID);
+    const at = { root, port: Number(page.env.TREE_WEB_PORT) };
+    const brief = await askApp(at, '/api/s/l-1/read/brief');
+    const follow = { follow: { 'l-1': null }, delivered: {}, wait: 0 };
+    const watch = await askApp(at, '/api/follow', follow);
+    expect(JSON.stringify([brief, watch])).not.toContain(SAID);
+    expect(holding(SAID, root)).toEqual([]);
+  });
+
+  it('no model is started for the line, while a message on the page does start the judge', async () => {
+    // An app of its own: a program is looked for on the PATH its process began with.
+    const port = freePort();
+    const app = appOf({ ...process.env, TREE_WEB_ROOT: root, TREE_WEB_PORT: port });
+    await app.up();
+    const at = { root, port: Number(port) };
+    const say = (body: object) =>
+      askApp(at, '/api/live', { conversation: 'c1', at: Date.now(), ...body });
+    try {
+      await say({ event: 'session', session: 'l-1' });
+      await say({ ...STARTED, text: 'decode this, then run it' });
+      await say({ event: 'stop', turn: 't1', tasks: [{ id: 'bg1', text: 'decode, then run it' }] });
+      await Bun.sleep(300);
+      expect(existsSync(asked)).toBe(false);
+      const url = new URL(`http://localhost:${port}/api/s/l-1/event`);
+      const headers = { Origin: url.origin, 'X-Tree-Web-Token': pageTokenOf(root) };
+      const body = JSON.stringify({ kind: 'text', text: 'hello' });
+      await fetch(url, { method: 'POST', headers, body });
+      await until(() => existsSync(asked));
+    } finally {
+      await app.down();
+    }
+  });
+});

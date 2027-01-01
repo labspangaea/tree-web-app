@@ -22,6 +22,7 @@ import {
   AGENT_ACT,
   AGENT_ASK,
   AGENT_FOLLOW,
+  AGENT_LIVE,
   AGENT_READ,
   AGENT_RUN,
   MAY,
@@ -209,6 +210,7 @@ const ROUTES: Row[] = [
   },
   { cond: "what === 'windows' && n === 1", name: R.WINDOWS, path: s('windows'), ...PAGE_ONLY },
   { cond: "what === 'w' && n === WHAT_A_B", name: R.PANE, path: s('w/bad/bad'), ...PAGE_ONLY },
+  { cond: "what === 'live' && n === 1", name: R.LIVE, path: s('live'), ...PAGE_ONLY },
   { cond: "what === 'pending' && n === 1", name: R.PENDING, path: s('pending'), ...BELL },
   {
     cond: "what === 'pending' && n === 2 && a === 'preview'",
@@ -306,6 +308,10 @@ const ROUTES: Row[] = [
   {
     cond: "seg.length === 2 && seg[1] === 'follow'",
     ...{ name: AGENT_FOLLOW, path: '/api/follow', body: { bad: 1 }, ...AGENT_ONLY },
+  },
+  {
+    cond: "seg.length === 2 && seg[1] === 'live'",
+    ...{ name: AGENT_LIVE, path: '/api/live', body: { bad: 1 }, ...AGENT_ONLY },
   },
   { cond: EVENT, name: P.TEXT, path: s('event'), body: { kind: 'text' }, ...PAGE_ONLY },
   { cond: EVENT, name: P.RUN, path: s('event'), body: { kind: 'run' }, ...PAGE_ONLY },
@@ -459,6 +465,7 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
           ...Object.values(AGENT_RUN),
           ...Object.values(AGENT_ASK),
           AGENT_FOLLOW,
+          AGENT_LIVE,
         ]),
       ].sort(),
     );
@@ -470,6 +477,7 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
     const its: string[] = [
       ...[AGENT_ACT, AGENT_RUN].flatMap((x) => Object.values(x)),
       AGENT_FOLLOW,
+      AGENT_LIVE,
     ];
     const read = Object.values(reads)
       .flat()

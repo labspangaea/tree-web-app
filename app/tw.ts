@@ -392,6 +392,7 @@ import {
   watchCommand,
   WATCHING_DIR,
 } from './watching';
+import { liveTracker, type LiveReport } from './live';
 import {
   findItem,
   PROGRESS_DROP,
@@ -7169,12 +7170,15 @@ export const AGENT_ASK = {
 type AgentAsk = (typeof AGENT_ASK)[keyof typeof AGENT_ASK];
 /** `/api/follow`, as `MAY` names it: the page's messages for `tw watch`, which acks them. */
 export const AGENT_FOLLOW = 'follow';
+/** `/api/live`, as `MAY` names it: what the agent does, for the line under every window (live.ts). */
+export const AGENT_LIVE = 'live';
 type PostAction =
   | (typeof POST_ACTION)[keyof typeof POST_ACTION]
   | AgentAct
   | AgentRun
   | AgentAsk
-  | typeof AGENT_FOLLOW;
+  | typeof AGENT_FOLLOW
+  | typeof AGENT_LIVE;
 /** What an `event` may do: its body says which. */
 const EVENT_ACTIONS: readonly PostAction[] = [
   POST_ACTION.TEXT,
@@ -7237,6 +7241,7 @@ export const MAY: Readonly<Record<CallerKind, readonly PostAction[]>> = {
     AGENT_ASK.CANCEL,
     AGENT_ASK.CARRY,
     AGENT_FOLLOW,
+    AGENT_LIVE,
   ],
 };
 
@@ -7294,6 +7299,7 @@ const POST_ACTION_TEXT: Readonly<Record<PostAction, string>> = {
   [AGENT_ASK.CANCEL]: 'take an approval back',
   [AGENT_ASK.CARRY]: 'carry out an approval',
   [AGENT_FOLLOW]: 'follow the page’s messages',
+  [AGENT_LIVE]: 'report what Claude does',
 };
 
 /** Why `caller` may not do `action` (a 403's message), or null when `MAY` lets it. */
@@ -7319,6 +7325,8 @@ export const GET_READ = {
   DEVICES: 'devices',
   WINDOWS: 'windows',
   PANE: 'pane',
+  /** `live`: what the agent's hooks reported, for the line under every window. */
+  LIVE: 'live',
   PENDING: 'pending',
   PREVIEW: 'preview',
   CHAT: 'chat',
@@ -7462,6 +7470,7 @@ const GET_READ_TEXT: Readonly<Record<GetRead, string>> = {
   [GET_READ.DEVICES]: 'the paired devices',
   [GET_READ.WINDOWS]: 'the windows',
   [GET_READ.PANE]: 'a pane',
+  [GET_READ.LIVE]: 'what Claude does now',
   [GET_READ.PENDING]: 'what waits',
   [GET_READ.PREVIEW]: 'a ❓’s previews',
   [GET_READ.CHAT]: 'the chat',
@@ -8011,6 +8020,60 @@ const FOLLOW_FIELDS: Joi.PartialSchemaMap<Follow> = {
     .required(),
   wait: Joi.number().integer().min(0).max(WAIT_S).required(),
 };
+const LIVE_ID = Joi.string().pattern(/^[\w.:-]{1,128}$/);
+/** The longest sentence a report may send, and the longest one kept. */
+const MAX_LIVE_SENT = 2000;
+const MAX_LIVE_TEXT = 200;
+const MAX_LIVE_TASKS = 100;
+/** One line, redacted whole and only then cut, so no secret is left in part. */
+const LIVE_TEXT = Joi.string()
+  .pattern(/\S/)
+  .max(MAX_LIVE_SENT)
+  .custom((text: string) => {
+    const line = redactFast(text.replace(/[\s\p{C}]+/gu, ' ').trim());
+    return [...line].slice(0, MAX_LIVE_TEXT).join('');
+  });
+const IN_TURN = { turn: LIVE_ID.required() };
+const OF_HELPER = { ...IN_TURN, helper: LIVE_ID };
+/** What each report says besides its conversation and time. */
+const LIVE_FIELDS: Record<LiveReport['event'] | 'session', Joi.SchemaMap> = {
+  session: { session: Joi.string().pattern(SESSION_ID).required() },
+  prompt: { ...IN_TURN, task: LIVE_ID },
+  start: {
+    ...OF_HELPER,
+    call: LIVE_ID.required(),
+    text: LIVE_TEXT.required(),
+    asks: Joi.valid(true),
+  },
+  end: { ...OF_HELPER, call: LIVE_ID.required(), task: LIVE_ID },
+  batch: OF_HELPER,
+  permission: OF_HELPER,
+  'helper-end': { helper: LIVE_ID.required() },
+  stop: {
+    ...IN_TURN,
+    tasks: Joi.array()
+      .items(Joi.object({ id: LIVE_ID.required(), text: LIVE_TEXT }))
+      .max(MAX_LIVE_TASKS)
+      .required(),
+  },
+  interrupt: IN_TURN,
+  close: {},
+};
+type Told = { conversation: string } & (
+  LiveReport | { event: 'session'; session: string; at: number }
+);
+function liveReport(raw: Record<string, unknown>): Told {
+  const own = Object.entries(LIVE_FIELDS).find(([event]) => event === raw.event);
+  if (!own) throw new UsageError(`unknown event ${JSON.stringify(raw.event)}`);
+  const [event, more] = own;
+  const fields: Joi.PartialSchemaMap<Told> = {
+    event: Joi.valid(event),
+    conversation: LIVE_ID.required(),
+    at: Joi.number().integer().min(0).required(),
+    ...more,
+  };
+  return onlyFields<Told>(fields, raw);
+}
 /** The longest the agent part may let a request wait for a run's end, in seconds: up to 25. */
 const WAIT = /^(?:1?\d|2[0-5])$/;
 const waitIn = (query: Record<string, string>): number =>
@@ -8261,8 +8324,8 @@ export interface TreeWebServer {
  *   GET  /                          page.html, or a placeholder until it exists (a device: phone.html)
  *   GET  /page.js, /phone.js        page.ts, phone.ts, bundled for the browser by Bun on each load
  *   GET  /health                    {ok, pid, root, port} (a device: {ok}; without access, see above)
- *   GET  /events?key=               SSE: `fs` {path, gone?}, `changes` (see `announce`), `repos` {s}
- *                                   (see `tellRepos`), `ping` {} every 5 s
+ *   GET  /events?key=               SSE: `fs` {path, gone?}, `changes` (see `announce`), `repos` {s},
+ *                                   (see `tellRepos`), `live` {s, live} (live.ts), `ping` {} every 5 s
  *                                   (a device: `ping` and `BELL_PATH`'s `fs`)
  *   GET  /api/sessions              [{id, ...session.json, chat: lines, entries: n, pending: n,
  *                                   last: ISO}]; `entries` counts the chat lines but Claude's acks;
@@ -8315,6 +8378,10 @@ export interface TreeWebServer {
  *   POST /api/s/:s/assets?run=&want=   the agent part's: one of those images, as bytes: {asset}
  *   POST /api/follow                the agent part's: the page's new messages for `tw watch`, which
  *                                   may wait for one up to 25 s (`followChats`)
+ *   POST /api/live                  the agent part's: what the agent's hooks saw, for the line under
+ *                                   every window: {conversation, event, at, …} (`LIVE_FIELDS`). 404:
+ *                                   the conversation has named no open session (event `session`)
+ *   GET  /api/s/:s/live             {live}: that, as the SSE `live` {s, live} brings it; null: nothing
  *   GET  /api/s/:s/changes[?base=mr][&repo=&path=[&context=full]]   the changed files, or one
  *                                   file's hunks (with the whole file as context: git diff -U<large>);
  *                                   while a repo's folder is gone the list has `gone`, what to do,
@@ -8425,6 +8492,7 @@ export function startServer(opts: {
   /** The event streams of paired devices (LAN), by device id: a revoke closes them. */
   const deviceStreams = new Map<ReadableStreamDefaultController<Uint8Array>, string>();
   const sessions = new Map<string, Session>();
+  const liveNow = liveTracker();
   const watches = new Map<string, RepoWatch>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   // ponytail: kept for the server's life; one entry per (repo, sha, file) a tree pane cites.
@@ -8452,7 +8520,7 @@ export function startServer(opts: {
     }
   };
   /** An event to every stream but a paired device's, which hears only an `fs` of `BELL_PATH`. */
-  const emit = (event: 'fs' | 'changes' | 'repos', data: object) => {
+  const emit = (event: 'fs' | 'changes' | 'repos' | 'live', data: object) => {
     const bell = event === 'fs' && BELL_PATH.test(String(field(data, 'path')));
     push(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`), bell);
   };
@@ -10606,6 +10674,8 @@ export function startServer(opts: {
       ];
     if (what === 'w' && n === WHAT_A_B)
       return [GET_READ.PANE, () => paneView(s, session, `${a}/${b}`, url)];
+    if (what === 'live' && n === 1)
+      return [GET_READ.LIVE, () => respond(HTTP.OK, { live: liveNow.of(s) })];
     if (what === 'pending' && n === 1)
       return [GET_READ.PENDING, () => respond(HTTP.OK, pendingOf(s))];
     if (what === 'pending' && n === 2 && a === 'preview')
@@ -10814,6 +10884,28 @@ export function startServer(opts: {
     );
     return respond(status, body);
   };
+  /** `live`: what the agent's hooks saw. Never saved, and never given to an agent. */
+  const livePost = async (req: Request, caller: Caller): Promise<Response> => {
+    const sent = agentBody(req, caller, AGENT_LIVE);
+    if (sent instanceof Response) return sent;
+    const why = refuse(caller, AGENT_LIVE);
+    if (why) return why;
+    if (sent.bytes > SHORT_BODY)
+      return fail(HTTP.PAYLOAD_TOO_LARGE, `live: the body is over ${String(SHORT_BODY_KIB)} KB`);
+    const { status, body } = await agentAnswer(root, () => {
+      const { conversation: id, ...told } = liveReport(sent.body);
+      const s = told.event === 'session' ? told.session : liveNow.sessionOf(id);
+      const session = s === undefined ? undefined : (sessions.get(s) ?? load(s));
+      if (s === undefined || !session || session.closed)
+        throw new NoSessionError(`conversation ${id} has named no open session`);
+      const now = Date.now();
+      let changed = [s];
+      if (told.event === 'session') changed = liveNow.bind(id, s, now);
+      else liveNow.report(id, told, now);
+      for (const x of changed) emit('live', { s: x, live: liveNow.of(x) });
+    });
+    return respond(status, body);
+  };
   /** A run for `tw wait`, which may wait for its end; never what the page said and the guard held. */
   const runForAgent = async (req: Request, srv: Srv, s: string, id: string): Promise<Response> => {
     srv.timeout(req, JOB_TIMEOUT_S);
@@ -11018,6 +11110,7 @@ export function startServer(opts: {
     if (seg.length === 2 && seg[1] === 'act') return actPost(req, srv, '', caller);
     if (seg.length === 2 && seg[1] === 'asks') return openAskPost(req, srv, '', caller);
     if (seg.length === 2 && seg[1] === 'follow') return followPost(req, srv, caller);
+    if (seg.length === 2 && seg[1] === 'live') return livePost(req, caller);
     if (seg.length === SESSION_SEGS + 1 && seg[1] === 's' && seg[SESSION_SEGS] === 'act')
       return actPost(req, srv, seg[2] ?? '', caller);
     if (seg.length === SESSION_SEGS + 1 && seg[1] === 's' && seg[SESSION_SEGS] === 'runs')
