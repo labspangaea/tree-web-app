@@ -232,6 +232,7 @@ it('6: while the host is away nothing is said, and the next look tells', async (
   await served(async () => {
     await looks();
     writeFileSync(join(stub, 'off'), '');
+    await looks(2); // a call that was past the check for `off` is over
     pull(merged);
     await looks();
     expect(news('away')).toEqual([]);
