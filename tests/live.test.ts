@@ -74,6 +74,36 @@ describe('the state table, row by row', () => {
     expect(c.at(65)).toEqual({ state: LINE.IDLE, text: 'cancelled', ago: since(5) });
   });
 
+  it('WORKING goes on after a cancelled turn while a background command still runs, until its end is told', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'build the app'));
+    c.tell(1, 'end', { ...TURN, call: 'a', task: 'bg1' });
+    c.tell(2, 'start', call('b', 'run the app’s tests'));
+    c.tell(5, 'interrupt', TURN);
+    expect(c.at(65)).toEqual({ state: LINE.WORKING, text: 'build the app', since: since(0) });
+    expect(c.live.of(S)).toMatchObject({
+      runs: [{ text: 'build the app' }],
+      ends: [{ text: 'run the app’s tests' }],
+    });
+    // Nothing more is heard of it: that is no work for ever.
+    expect(c.at(6 * MIN)).toMatchObject({ state: LINE.SILENT });
+    c.tell(7 * MIN, 'prompt', { turn: 't2', task: 'bg1' });
+    c.tell(7 * MIN + 1, 'interrupt', { turn: 't2' });
+    expect(c.at(8 * MIN)).toMatchObject({ state: LINE.IDLE, text: 'cancelled' });
+  });
+
+  it('a background helper and its calls outlive a cancelled turn, and nothing outlives the conversation', () => {
+    const c = conversation();
+    c.tell(0, 'stop', { ...TURN, tasks: [{ id: 'h1', text: 'helper: look at the page' }] });
+    c.tell(1, 'prompt', { turn: 't2' });
+    c.tell(2, 'start', call('x', 'opens the page', { helper: 'h1' }));
+    c.tell(3, 'interrupt', { turn: 't2' });
+    expect(c.at(4)).toMatchObject({ state: LINE.WORKING, text: 'opens the page', count: 2 });
+    c.tell(5, 'close');
+    expect(c.at(6)).toMatchObject({ state: LINE.IDLE, text: 'the conversation ended' });
+    expect(c.live.of(S)).toMatchObject({ runs: [], count: 0 });
+  });
+
   it('WORKING ends with the conversation', () => {
     const c = conversation();
     c.tell(0, 'start', call('a', 'run the app’s tests'));
@@ -175,6 +205,20 @@ describe('the state table, row by row', () => {
     c.tell(19, 'batch', { ...TURN, helper: 'h1' });
     expect(c.at(20)).toMatchObject({ state: LINE.WORKING, text: 'helper: look at the page' });
   });
+
+  it('TERMINAL until each of two helpers that asked has its answer', () => {
+    const c = conversation();
+    c.tell(0, 'prompt', TURN);
+    for (const helper of ['h1', 'h2']) {
+      c.tell(0, 'start', call(`x-${helper}`, 'opens the page', { helper }));
+      c.tell(helper === 'h1' ? 5 : 8, 'permission', { ...TURN, helper });
+    }
+    expect(c.at(9)).toMatchObject({ state: LINE.TERMINAL, since: since(5) });
+    c.tell(10, 'end', { ...TURN, call: 'x-h1', helper: 'h1' });
+    expect(c.at(11)).toMatchObject({ state: LINE.TERMINAL, since: since(8) });
+    c.tell(12, 'end', { ...TURN, call: 'x-h2', helper: 'h2' });
+    expect(c.at(13).state).toBe(LINE.WORKING);
+  });
 });
 
 describe('a step of `tw run`', () => {
@@ -241,6 +285,34 @@ describe('reports in any order', () => {
     c.late(19, 21, 'permission', { turn: 't2' });
     c.late(10, 21, 'prompt', { turn: 't2' });
     expect(c.at(22)).toMatchObject({ state: LINE.IDLE, text: 'finished' });
+  });
+
+  // The same turn goes on with a background command's end, or the conversation was resumed.
+  const again: [LiveReport['event'], Told, Told][] = [
+    ['interrupt', TURN, TURN],
+    ['close', {}, { turn: 't2' }],
+  ];
+  it.each(again)(
+    'an older %s told again later ends nothing that began since',
+    (event, more, next) => {
+      const c = conversation();
+      c.tell(0, 'prompt', TURN);
+      c.tell(5, event, more);
+      c.tell(7, 'prompt', next);
+      c.late(5, 8, event, more);
+      expect(c.at(9).state).toBe(LINE.WORKING);
+    },
+  );
+
+  it('a clock set back during a turn: its Stop still ends it, and its background command’s end too', () => {
+    const c = conversation();
+    c.tell(100 * MIN, 'start', call('a', 'build the app'));
+    c.tell(100 * MIN + 1, 'end', { ...TURN, call: 'a', task: 'bg1' });
+    c.late(40 * MIN, 40 * MIN + 1, 'stop', { ...TURN, tasks: [{ id: 'bg1' }] });
+    expect(c.live.of(S)).toMatchObject({ end: { how: 'finished' } });
+    c.late(20 * MIN, 20 * MIN + 1, 'prompt', { ...TURN, task: 'bg1' });
+    c.late(20 * MIN + 2, 20 * MIN + 3, 'stop', { ...TURN, tasks: [] });
+    expect(c.at(21 * MIN)).toMatchObject({ state: LINE.IDLE, text: 'finished' });
   });
 
   it('a helper’s calls go with it, and one in the background outlives the turn', () => {
@@ -378,6 +450,18 @@ describe('which session a conversation is on', () => {
     expect(['l-1', 'l-2', 'l-3'].map(text)).toEqual(['one', 'two', 'nothing reported yet']);
   });
 
+  it('the last thing seen on one session is not named on the next, unless it still runs', () => {
+    const c = conversation();
+    c.tell(0, 'start', call('a', 'work for l-1'));
+    c.tell(1, 'end', { ...TURN, call: 'a' });
+    c.live.bind('c1', 'l-2', since(2));
+    const on = (s: string, sec: number) => lineOf({ live: c.live.of(s), bell: 0 }, since(sec)).text;
+    expect(on('l-2', 2 + 6 * MIN)).toBe('no sign for 6 min');
+    c.tell(7 * MIN, 'start', call('b', 'goes on'));
+    c.live.bind('c1', 'l-3', since(7 * MIN));
+    expect(on('l-3', 13 * MIN)).toBe('no sign for 6 min, last: goes on');
+  });
+
   it('the session it named last wins, with what runs; another conversation there takes the line over', () => {
     const c = conversation();
     c.tell(0, 'start', call('a', 'run the app’s tests'));
@@ -396,7 +480,7 @@ describe('POST /api/live and what the page gets', () => {
   const asked = join(stub, 'asked');
   let page: ReturnType<typeof serve>;
   beforeAll(async () => {
-    for (const s of ['l-1', 'l-2']) await start(s);
+    for (const s of ['l-1', 'l-2', 'l-3']) await start(s);
     // Each program that could ask a model leaves a note.
     const NOTE = `#!/bin/sh\necho x >>'${asked}'\n`;
     write(stub, { 'noting-judge': `${NOTE}exec '${join(stub, 'judge')}' "$@"\n`, claude: NOTE });
@@ -483,6 +567,19 @@ describe('POST /api/live and what the page gets', () => {
     const other = { conversation: 'c7' };
     expect(await answer({ ...STARTED, ...other, text: 'reads a file' })).toBe(CODE.NONE);
     expect(await answer({ event: 'session', session: 'l-9', ...other })).toBe(CODE.NONE);
+  });
+
+  it('a closed session gets no report, nor one of the conversation that was on it', async () => {
+    const other = { conversation: 'c8' };
+    expect(await answer({ event: 'session', session: 'l-3', ...other })).toBe('ok');
+    const url = new URL(`http://localhost:${page.env.TREE_WEB_PORT}/api/s/l-3/close`);
+    const headers = { Origin: url.origin, 'X-Tree-Web-Token': pageTokenOf(root) };
+    expect((await fetch(url, { method: 'POST', headers, body: '{}' })).status).toBe(200);
+    for (const report of [
+      { event: 'session', session: 'l-3' },
+      { ...STARTED, text: 'reads a file' },
+    ])
+      expect([report, await answer({ ...report, ...other })]).toEqual([report, CODE.NONE]);
   });
 
   it('nothing of it is on the disk, in the brief or in the watch', async () => {

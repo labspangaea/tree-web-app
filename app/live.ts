@@ -13,7 +13,13 @@ export const LINE = {
   TURN: 'turn',
   /** Something should be running, and nothing was heard for SILENT_MS. */
   SILENT: 'silent',
+  /**
+   * A turn, a call or a background task is open. Ends with a Stop that names no task, or with the
+   * conversation. A cancelled turn ends its own calls alone: what runs in the background goes on, until
+   * its end is told or a later Stop no longer names it.
+   */
   WORKING: 'working',
+  /** Nothing is open: how the last turn ended. */
   IDLE: 'idle',
 } as const;
 const SILENT_MINUTES = 5;
@@ -68,6 +74,12 @@ interface Over {
   task?: string;
 }
 type Ended = 'finished' | 'cancelled' | 'the conversation ended';
+/** A permission asked for: whose, and the calls of which one waits for it. */
+interface Asked {
+  at: number;
+  helper: string | undefined;
+  calls: Set<string>;
+}
 interface Conversation {
   s: string;
   /** Since when it is on that session. */
@@ -82,9 +94,9 @@ interface Conversation {
   tasks: Map<string, Running>;
   /** The answers told so far, by what tells them apart. */
   answered: Set<string>;
-  /** A permission asked for: whose, and the calls of which one waits for it. */
-  asked?: { at: number; helper: string | undefined; calls: Set<string> } | undefined;
-  last?: string;
+  /** The oldest first, at most one of the main conversation and of each helper. */
+  asked: Asked[];
+  last?: string | undefined;
   end?: { how: Ended; at: number } | undefined;
 }
 
@@ -164,16 +176,16 @@ function end(c: Conversation, { call = '', task, at }: LiveReport): void {
       c.tasks.set(task, was ?? { text: '', at });
     }
   }
-  if (c.asked?.calls.delete(call) && !c.asked.calls.size) c.asked = undefined;
+  c.asked = c.asked.filter((x) => !x.calls.delete(call) || x.calls.size > 0);
 }
 
 function ask(c: Conversation, { at, helper }: LiveReport): void {
-  if (c.asked) return;
   // Claude Code doesn't say which call asks, nor always whose: the newest one tells whose, and the
   // question counts as open until each call it can be about has ended.
   const whose = helper ?? newest([...c.calls.values()])?.helper;
+  if (c.asked.some((x) => x.helper === whose)) return;
   const calls = [...c.calls].filter(([, x]) => x.helper === whose).map(([id]) => id);
-  c.asked = { at, helper: whose, calls: new Set(calls) };
+  c.asked.push({ at, helper: whose, calls: new Set(calls) });
 }
 
 /** Ends the calls of those `whose` names, and a permission question of theirs. */
@@ -183,7 +195,7 @@ function drop(c: Conversation, at: number, whose: (helper: string | undefined) =
       c.calls.delete(id);
       settle(c, id, at, x);
     }
-  if (c.asked && whose(c.asked.helper)) c.asked = undefined;
+  c.asked = c.asked.filter((x) => !whose(x.helper));
 }
 
 function finish(c: Conversation, r: LiveReport, how: Ended): void {
@@ -191,16 +203,19 @@ function finish(c: Conversation, r: LiveReport, how: Ended): void {
   if (r.turn !== undefined) c.past.set(r.turn, r.at);
   trim(c.past, MAX_TURNS);
   c.turn = undefined;
-  const tasks = (r.tasks ?? []).map(({ id, text }): [string, Running] => {
-    const known = c.tasks.get(id);
-    return [id, { text: text ?? known?.text ?? '', at: known?.at ?? r.at }];
-  });
-  const going = new Map(tasks);
-  for (const id of c.tasks.keys()) if (!going.has(id)) endTask(c, id, r.at);
-  c.tasks = going;
-  if (tasks.length) c.last = tasks.at(-1)?.[1].text || c.last;
+  // An interrupt doesn't say what still runs in the background, so all of it may.
+  if (r.event !== 'interrupt') {
+    const tasks = (r.tasks ?? []).map(({ id, text }): [string, Running] => {
+      const known = c.tasks.get(id);
+      return [id, { text: text ?? known?.text ?? '', at: known?.at ?? r.at }];
+    });
+    const going = new Map(tasks);
+    for (const id of c.tasks.keys()) if (!going.has(id)) endTask(c, id, r.at);
+    c.tasks = going;
+    if (tasks.length) c.last = tasks.at(-1)?.[1].text || c.last;
+  }
   drop(c, r.at, (helper) => helper === undefined || !c.tasks.has(helper));
-  c.asked = undefined;
+  c.asked = [];
   c.end = { how, at: r.at };
 }
 
@@ -208,7 +223,7 @@ function finish(c: Conversation, r: LiveReport, how: Ended): void {
 function enter(c: Conversation, r: LiveReport): boolean {
   const { turn, at, event } = r;
   if (turn === undefined) return true;
-  if (c.turn?.id === turn) return at >= c.turn.at || event !== 'stop';
+  if (c.turn?.id === turn) return at >= c.turn.at || (event !== 'stop' && event !== 'interrupt');
   const over = c.past.get(turn);
   // A turn that is over goes on with the report of a background task's end, and a later Stop says
   // what still runs.
@@ -223,8 +238,16 @@ function enter(c: Conversation, r: LiveReport): boolean {
   return true;
 }
 
+/** A time after `now` is from before the clock was set back: nothing reported from here on is older. */
+function setBack(c: Conversation, at: number, now: number): void {
+  if (c.turn && c.turn.at > now) c.turn.at = at;
+  for (const [turn, over] of c.past) if (over > now) c.past.set(turn, at - 1);
+}
+
 function take(c: Conversation, r: LiveReport): void {
   const { event, helper } = r;
+  // Told again late: the conversation was resumed since.
+  if (event === 'close' && c.turn && r.at < c.turn.at) return;
   if (event === 'end') end(c, r);
   // A helper in the background outlives the turn it was started in, so its calls open none.
   if (helper !== undefined && event === 'start') start(c, r);
@@ -243,7 +266,7 @@ function take(c: Conversation, r: LiveReport): void {
   if (event === 'stop') finish(c, r, 'finished');
   if (event === 'interrupt') finish(c, r, 'cancelled');
   if (event === 'prompt') {
-    c.asked = undefined;
+    c.asked = [];
     if (r.task !== undefined) endTask(c, r.task, r.at);
   }
 }
@@ -256,6 +279,7 @@ const viewOf = (c: Conversation): LiveView => {
     text !== undefined && from !== undefined && at >= c.bound ? [{ text, from, at }] : [],
   );
   const question = running.find((x) => x.asks);
+  const [asked] = c.asked;
   return {
     sign: c.sign,
     open: !!c.turn || running.length > 0,
@@ -268,7 +292,7 @@ const viewOf = (c: Conversation): LiveView => {
     ...(now && { text: now.text, at: now.at }),
     ...(c.last && { last: c.last }),
     ...(question && { asked: { what: 'question', at: question.at } }),
-    ...(c.asked && { asked: { what: 'permission', at: c.asked.at } }),
+    ...(asked && { asked: { what: 'permission', at: asked.at } }),
     ...(c.end && { end: c.end }),
   };
 };
@@ -289,8 +313,12 @@ export function liveTracker() {
         ended: new Map(),
         tasks: new Map(),
         answered: new Set<string>(),
+        asked: [],
       };
-      conversations.set(id, { ...(c ?? fresh), s, sign: now, bound: now });
+      const all: Conversation = { ...(c ?? fresh), s, sign: now, bound: now };
+      // What ended was the other session's.
+      all.last = newest([...all.calls.values(), ...all.tasks.values()])?.text;
+      conversations.set(id, all);
       return c ? [c.s, s] : [s];
     },
     /** Takes a report. The session it is about; undefined when the conversation has named none. */
@@ -298,7 +326,9 @@ export function liveTracker() {
       const c = conversations.get(id);
       if (!c) return undefined;
       c.sign = now;
-      take(c, { ...r, at: Math.min(r.at, now) });
+      const at = Math.min(r.at, now);
+      setBack(c, at, now);
+      take(c, { ...r, at });
       return c.s;
     },
     /**
