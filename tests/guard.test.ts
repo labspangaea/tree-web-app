@@ -27,6 +27,7 @@ import {
 } from '../app/guard';
 import { failureOf } from '../app/outage';
 import { FAKE_PAT, STUB_SECRET } from './testkit';
+import { sayActions } from '../shared/actions';
 
 const b64 = (s: string) => Buffer.from(s).toString('base64');
 const hex = (s: string) => Buffer.from(s).toString('hex');
@@ -284,6 +285,38 @@ describe('redaction', () => {
     ];
     for (const [text, want] of cut) expect(redactFast(text)).toBe(want);
   });
+
+  test.each([
+    ['phone', '087091173123'],
+    ['nik', '3171011501990000'],
+  ])(
+    'a request to push or open stays as it is when its commit has the digits of a %s; the rest of it does not',
+    (kind, digits) => {
+      const commit = `5dbd${digits}`.padEnd(40, 'a');
+      const repos = [{ name: 'app', path: '/r', web: 'https://github.com/o/app' }];
+      const said = (reason?: string) =>
+        sayActions(
+          [
+            { do: 'push', repo: 'app', branch: 'fix', commit, ...(reason ? { reason } : {}) },
+            {
+              do: 'open',
+              repo: 'app',
+              branch: 'fix',
+              commit,
+              into: 'main',
+              title: 'T',
+              pin: '4.mr',
+            },
+          ],
+          repos,
+        );
+      expect(redactFast(said())).toBe(said());
+      expect(redactFast(said(`call ${digits} now`))).toBe(said(`call [REDACTED:${kind}] now`));
+      // Only as it is written there, and only a whole commit.
+      for (const text of [`commit ${commit}`, `\`${commit}\``, `Push commit \`${digits}\` to`])
+        expect(redactFast(text)).toContain(`[REDACTED:${kind}]`);
+    },
+  );
 
   test('a number that is not a NIK, and noreply addresses, are kept', () => {
     expect(isNik('3171011501990000')).toBe(true);
