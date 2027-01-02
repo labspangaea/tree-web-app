@@ -980,7 +980,7 @@ async (page) => {
         };
       });
       return {
-        passed: /^Approval · Merge request/.test(d.where) && flash && !r.open && r.inCard && r.inView,
+        passed: /^Approval · Other action/.test(d.where) && flash && !r.open && r.inCard && r.inView,
         evidence: JSON.stringify({ where: d.where, flash, ...r }),
       };
     },
@@ -3652,7 +3652,7 @@ async (page) => {
       });
       return {
         passed:
-          /Merge request/.test(r.head ?? '') &&
+          /Other action/.test(r.head ?? '') &&
           /expires in/.test(r.head ?? '') &&
           /Push fix\/issue-21/.test(r.text ?? '') &&
           /2 commits/.test(r.text ?? '') &&
