@@ -8563,7 +8563,9 @@ export function startServer(opts: {
     looking = true;
     const linesOf = (s: string) => chatLines(root, s);
     void lookAtRequests(new Map(sessions), linesOf, strangers, (s, news) => {
-      if (!isClosed(root, s)) tellRequest(root, s, news);
+      if (isClosed(root, s)) return;
+      tellRequest(root, s, news);
+      load(s); // the next look goes by what is on record now
     })
       .catch((err: unknown) => {
         console.error(`requests: ${message(err)}`);
