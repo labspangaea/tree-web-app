@@ -95,7 +95,8 @@ Without them the page starts, but a text that the guard can't check is held back
 ```sh
 bun install --frozen-lockfile
 
-bun --no-env-file test ./tests/          # the tests: temporary folders, free ports, stand-ins for gh and glab
+bun --no-env-file run test               # the tests, side by side: temporary folders, free ports, stand-ins for gh and glab
+bun --no-env-file run test tests/tw*.test.ts  # only these files
 ./e2e.sh                                 # the app from `up` to `down`, on a temporary folder and a free port
 bun --no-env-file scripts/lint.ts        # all lint gates; needs uv for ruff
 bun --no-env-file run coverage           # the tests, with the coverage of each file
@@ -103,6 +104,11 @@ bun --no-env-file run coverage           # the tests, with the coverage of each 
 
 Never try things on your real session files: set `TREE_WEB_ROOT` to a temporary folder and
 `TREE_WEB_PORT` to a free port.
+
+`run test` gives each test file a process of its own. It looks at the processor and the free memory to choose how
+many run at once, and says so; two runs at the same time share that number, also one of the plugin's repo. Files
+share nothing and pass in any order; inside a file the tests run in order, and a later one may build on an
+earlier one. A file that can't run beside another gets a line `// alone: <reason>`.
 
 GitHub runs the lint, the tests and `e2e.sh` for each pull request. Two checks run only by hand:
 

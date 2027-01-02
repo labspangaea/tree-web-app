@@ -10,7 +10,7 @@ import {
 /**
  * chatline.ts: which chat lines of a save code checks instead of the judge, as an
  * attacker who can push to the store would try them, and the marker of a held line. That the lines
- * tw.ts writes fit is in tw.test.ts ("the chat lines these tests wrote"). Not in CI:
+ * tw.ts writes fit is in tw.suite.ts ("the chat lines these tests wrote"). Not in CI:
  *   bun test ./tests/
  */
 

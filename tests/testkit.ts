@@ -1,5 +1,5 @@
 /**
- * What the tests share (tw.test.ts, store.test.ts): temporary folders, a quiet git, files written
+ * What the tests share (tw.suite.ts, store.test.ts): temporary folders, a quiet git, files written
  * in one call, and the flow tree they render and decide.
  */
 import {

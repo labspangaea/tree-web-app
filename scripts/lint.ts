@@ -38,7 +38,7 @@ const SOURCES = ['app', 'shared', 'scripts', 'tests', 'evals'];
 const UPPER = new Set(['README.md', 'LICENSE']);
 const NAME = /^\.?[a-z0-9][a-z0-9._-]*$/;
 /** Windows: bun installs each tool as `<name>.exe`. */
-export const bin = (name: string) =>
+const bin = (name: string) =>
   join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? `${name}.exe` : name);
 const RUFF = 'ruff@0.14.8';
 /** Prettier's scope, as globs Prettier expands itself (relative to the root). */

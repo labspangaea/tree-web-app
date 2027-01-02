@@ -42,7 +42,7 @@ export function steady(dir: string, ...args: string[]): string {
 let count = 0;
 /** A session on a repo whose remote has `before`, with a commit of `after` on top. */
 export async function redSession(
-  { root, dirs }: { root: string; dirs: { temp: (prefix: string) => string } },
+  { root, dirs, port }: { root: string; dirs: { temp: (prefix: string) => string }; port?: number },
   before: Record<string, string>,
   after: Record<string, string>,
 ) {
@@ -61,11 +61,12 @@ export async function redSession(
   git(dir, 'switch', '-qc', 'fix');
   // First: an app that watches the repo refreshes its index once, and a commit at that moment fails.
   const head = commit(after);
-  await newSession(root, s, {
+  const spec = {
     issue: 'app#7',
     repos: [{ name: 'app', path: dir, ref: 'origin/main' }],
     steps: {},
-  });
+  };
+  await newSession(root, s, spec, undefined, port);
   return { s, dir, base, head, commit };
 }
 export const ran = (...results: RedResult[]) => [{ path: FILE, tests: results }];
@@ -95,7 +96,7 @@ export async function redApp() {
       clean();
     },
     session: (before: Record<string, string>, after: Record<string, string>) =>
-      redSession({ root, dirs }, before, after),
+      redSession({ root, dirs, port }, before, after),
     /** `POST asks`: what the app says of it. */
     asks: (s: string, body: object) => ask(`/api/s/${s}/asks`, { key: newSecret(), ...body }),
     /** The user's answer to ask `id`, on the page: its status. */

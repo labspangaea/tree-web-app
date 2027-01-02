@@ -11,7 +11,7 @@
   },
   "scripts": {
     "lint": "bun --no-env-file scripts/lint.ts",
-    "test": "bun --no-env-file test ./tests/",
+    "test": "bun --no-env-file scripts/test.ts",
     "coverage": "bun --no-env-file test --coverage ./tests/"
   },
   "devDependencies": {
