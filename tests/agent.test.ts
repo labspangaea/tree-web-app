@@ -440,6 +440,42 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
     await page('/api/phone/pair/cancel', {});
   });
 
+  it('a paired phone’s stream has nothing of what Claude does or answers, which the page’s has', async () => {
+    const SAID = 'an answer for the page alone';
+    /** What a stream got until `last` came. */
+    const heard = async (res: Response, last: string) => {
+      if (!res.body) throw new Error('no event stream');
+      let all = '';
+      for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
+        all += part;
+        if (all.includes(last)) break;
+      }
+      return all;
+    };
+    const onPage = await page('/events');
+    const headers = { Cookie: cookie };
+    const onPhone = await fetch(`${lan}/events`, { headers, tls: { rejectUnauthorized: false } });
+    expect(onPhone.status).toBe(200);
+    // The bell's own event comes last, and a phone gets that one.
+    const BELL_EVENT = `${S}/session.json`;
+    const phoneHeard = heard(onPhone, BELL_EVENT);
+    const pageHeard = heard(onPage, SAID);
+    const tell = async (body: object) => {
+      const at = Date.now();
+      expect((await agent('/api/live', { conversation: 'c1', at, ...body })).status).toBe(200);
+    };
+    await tell({ event: 'session', session: S });
+    await tell({ event: 'start', turn: 't1', call: 'a', text: 'run the app’s tests' });
+    await tell({ event: 'stop', turn: 't1', tasks: [], answer: SAID });
+    expect(await pageHeard).toContain('run the app’s tests');
+    const file = join(root, S, 'session.json');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+    const phoneGot = await phoneHeard;
+    expect(phoneGot).toContain('event: fs');
+    for (const no of ['event: live', SAID, 'run the app’s tests'])
+      expect(phoneGot).not.toContain(no);
+  });
+
   it('a new route, read or action that is not in the table fails here', () => {
     const code = readFileSync(join(import.meta.dir, '../app/tw.ts'), 'utf8');
     const from = code.indexOf('  const openRoute = async');
