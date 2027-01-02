@@ -4109,6 +4109,8 @@ export interface StoreResumeOptions {
   progress?: (line: string) => void;
   /** Throws once nobody waits for the resume: looked at until the session's place changes. */
   wanted?: () => void;
+  /** Done once somebody asks for the resume again, and throws when nobody does: right before its place changes. */
+  awaited?: () => Promise<void>;
 }
 
 /** The resume chain's input: what was asked. */
@@ -4269,6 +4271,7 @@ export function storeResume(root: string, s: string, opts: StoreResumeOptions) {
       opts.wanted?.();
       ctx.lost = await addWorktrees(ctx.repos, host || 'the machine that saved it', git);
       opts.wanted?.();
+      await opts.awaited?.();
       const repos = Object.fromEntries(ctx.repos.map((p) => [p.name, p.path]));
       const [src, images] = [join(tmp, GUARDED), join(tmp, ASSETS_DIR)];
       return { s, src, images, repos, force: v.force, here: ctx.work.print };
