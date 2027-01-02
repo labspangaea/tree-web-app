@@ -538,7 +538,11 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
       ] as const) {
         const [phones, pages] = await both(s);
         expect(phones).toEqual(pages);
-        expect(phones).toMatchObject({ state: LINE.WORKING, text, since: expect.any(Number) });
+        expect(phones).toMatchObject({
+          state: LINE.WORKING,
+          text,
+          since: expect.any(Number) as number,
+        });
       }
     });
 
