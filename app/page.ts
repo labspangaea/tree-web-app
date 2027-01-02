@@ -4654,13 +4654,17 @@ function killError(message: string, tail: string) {
   fill($('#kill-err')!, ...parts.map((x, i) => (i % 2 ? h('code', { title: x }, x) : x)), tail);
   $('#kill-err')!.hidden = false;
 }
-/** Why Save and close did not close: the server's words (a ✗ save names its run), or a 409's. */
-function saveRefused(err: unknown) {
+/**
+ * Why a save and close did not close: the server's words (a ✗ save names its run), or a 409's; with a
+ * comment asked for too, that no issue was touched, which only an answer of the server tells.
+ */
+function saveRefused(err: unknown, commenting: boolean) {
   const said = errorMessage(err);
   const run = err instanceof HttpError ? field(err.body, 'run') : undefined;
   // A ✗ save says "not saved, so the session stays open: <step>: <why>" itself.
   const text = /^not saved\b/.test(said) ? `N${said.slice(1)}` : `Not saved: ${said}`;
-  killError(typeof run === 'string' ? `${text}. Its run ${run} is in the chat` : text, '.');
+  const untouched = commenting && err instanceof HttpError ? '. No issue was touched.' : '.';
+  killError(typeof run === 'string' ? `${text}. Its run ${run} is in the chat` : text, untouched);
 }
 /** This Mac's passkey signs the comment the prompt shows, for a close of `s`. */
 async function signClose(s: string, { text, store, issues }: NonNullable<typeof offered>) {
@@ -4708,9 +4712,10 @@ async function killNow(k: Killing, save: boolean, comment: typeof offered) {
   }
 }
 /** `killNow` refused, said in the prompt; true for a 409 on Save and close (the store is read again). */
-function killRefused(k: Killing, save: boolean, err: unknown): boolean {
+function killRefused(k: Killing, by: HTMLButtonElement, err: unknown): boolean {
+  const save = by !== killYes;
   const conflict = err instanceof HttpError && err.status === HTTP.CONFLICT;
-  if (save) saveRefused(err);
+  if (save) saveRefused(err, by === killPost);
   else {
     const later = conflict && !k.session ? ' Try again once it ends.' : '';
     killError(`${k.session ? 'Not closed: ' : 'Not killed: '}${errorMessage(err)}`, `.${later}`);
@@ -4730,7 +4735,7 @@ $('#kill-form')!.addEventListener('submit', async (e) => {
   try {
     await killNow(k, save, by === killPost ? offered : null);
   } catch (err) {
-    again = killRefused(k, save, err);
+    again = killRefused(k, by, err);
   } finally {
     killStatus.textContent = '';
     killButtons({ known: true, saving: false });

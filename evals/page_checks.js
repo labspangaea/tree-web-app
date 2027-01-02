@@ -4986,7 +4986,7 @@ async (page) => {
   // is no comment; then its answers are put in here (a store with a web address, two issues), and a CDP
   // virtual authenticator with a key of its own signs in place of Touch ID.
   await check(
-    'The close prompt says why there is no comment when the store has no web address. With one it shows the comment as its readers will see it, its issues, that a public one\'s readers can\'t open the link, that it can\'t tell for one it can\'t read, and the store whose readers can; c asks for the passkey and posts the text shown, then the signed close; an issue that got none is named with why in the prompt, which stays with Done alone, focused; s still saves without a comment',
+    'The close prompt says why there is no comment when the store has no web address. With one it shows the comment as its readers will see it, its issues, that a public one\'s readers can\'t open the link, that it can\'t tell for one it can\'t read, and the store whose readers can; c asks for the passkey and posts the text shown, then the signed close; a save that fails says no issue was touched; an issue that got none is named with why in the prompt, which stays with Done alone, focused; s still saves without a comment',
     async () => {
       const textOf = () =>
         page.evaluate(() => {
@@ -5037,6 +5037,10 @@ async (page) => {
       await page.route(closeRoute, (r) => {
         if (r.request().method() === 'GET') return reply(r, { why: null, comment: { text, store, issues } });
         const body = JSON.parse(r.request().postData() || '{}');
+        if (failing) {
+          const error = 'not saved, so the session stays open: push: no pushes today';
+          return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error }) });
+        }
         posts.push({ to: 'close', body });
         return reply(r, {
           ok: true,
@@ -5046,7 +5050,8 @@ async (page) => {
             : {}),
         });
       });
-      let asked, shownText, narrow, left, leftText, plain;
+      let failing = false;
+      let asked, shownText, unsaved, narrow, left, leftText, plain;
       try {
         await open();
         await askToClose();
@@ -5054,6 +5059,15 @@ async (page) => {
         asked = await closePrompt();
         shownText = await textOf();
         await shot('close-comment-prompt');
+        failing = true;
+        const mark = errors.length;
+        await page.keyboard.press('c');
+        await page.locator('#kill-err:not([hidden])').waitFor({ timeout: 10000 });
+        unsaved = await closePrompt();
+        failing = false;
+        posts.length = 0;
+        // The browser logs the 502 that this asks for.
+        errors.push(...errors.splice(mark).filter((e) => !/status of 502/.test(e)));
         await page.setViewportSize({ width: 390, height: 844 });
         await open();
         await askToClose();
@@ -5099,6 +5113,8 @@ async (page) => {
           /Can’t tell whether web#3 is public/.test(shownText) &&
           shownText.includes(store) &&
           !shownText.includes('<!--') &&
+          unsaved.open &&
+          unsaved.err === 'Not saved, so the session stays open: push: no pushes today. No issue was touched.' &&
           narrow.fits &&
           narrow.buttons.length === 4 &&
           JSON.stringify(challenge?.body) === JSON.stringify({ text, store, issues: issues.map((i) => i.url) }) &&
@@ -5114,7 +5130,7 @@ async (page) => {
           left.focus === 'kill-no' &&
           leftText === '' &&
           JSON.stringify(plain) === JSON.stringify({ to: 'close', body: { save: true } }),
-        evidence: JSON.stringify({ none, asked, shownText, narrow, left, leftText, posts }),
+        evidence: JSON.stringify({ none, asked, shownText, unsaved, narrow, left, leftText, posts }),
       };
     },
   );
