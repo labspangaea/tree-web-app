@@ -185,7 +185,14 @@ import {
   type Did,
   type Step,
 } from '../shared/actions';
-import { afterMerge, lookAtRequests, requestLines, withRequest } from './requests';
+import {
+  afterMerge,
+  afterNews,
+  lookAtRequests,
+  requestLines,
+  withRequest,
+  type News,
+} from './requests';
 import {
   LEVEL,
   extractFailures,
@@ -367,6 +374,7 @@ import {
   PROFILE,
   PROFILES,
   PROGRESS,
+  REQUEST_NEWS,
   RUN_ID,
   SECONDS_PER_DAY,
   SECONDS_PER_MINUTE,
@@ -3844,12 +3852,16 @@ function openedRequest(
   return { opened: repoUrl(repo, 'request', n), state: now.state };
 }
 
-/** Keeps a request as its host has it now; whether this is the news that it was merged. */
+/**
+ * Keeps a request as its host has it now; whether that changed the state the session knew. One it did not
+ * know (`found`: the server found it itself) is news unless it is open.
+ */
 function keepRequest(
   root: string,
   s: string,
   repo: string,
   now: Pick<MergeRequest, 'n' | 'state' | 'merged'>,
+  found = false,
 ): boolean {
   return inSession(root, s, () => {
     const session = loadSession(root, s);
@@ -3857,8 +3869,21 @@ function keepRequest(
     const next = withRequest(list, repo, now);
     if (next === list) return false;
     writeAtomic(sessionFile(root, s), json({ ...session, requests: next }));
-    return list.length === next.length && now.state === REQUEST_STATE.MERGED;
+    return (found || list.length === next.length) && now.state !== REQUEST_STATE.OPEN;
   });
+}
+
+/** Keeps what the server's look found of a request, and says in the chat what of it is news. */
+function tellRequest(root: string, s: string, { repo, now, found, checks }: News): void {
+  const { n, state, merged, head } = now;
+  const say = (kind: string, more: object) =>
+    chat(root, s, { from: FROM.CHAIN, kind, repo, n, ...more, id: `m-${runId()}` });
+  if (keepRequest(root, s, repo, now, found)) {
+    if (state === REQUEST_STATE.MERGED)
+      say(CHAT_KIND.MERGED, merged === undefined ? {} : { commit: merged });
+    else say(CHAT_KIND.REQUEST, { state: REQUEST_NEWS.CLOSED });
+  }
+  if (checks) say(CHAT_KIND.REQUEST, { ...checks, commit: head });
 }
 
 /**
@@ -6879,6 +6904,10 @@ export function eventHint(
 ): { question?: string; label?: string; next?: string } {
   if (e.kind === CHAT_KIND.AGAIN) return { next: againCommand(root, s, e) };
   if (e.kind === CHAT_KIND.MERGED) return { next: mergedNext(root, s, e) };
+  if (e.kind === CHAT_KIND.REQUEST) {
+    const then = afterNews(s, loadSession(root, s), String(e.repo), Number(e.n), e.state);
+    return then === undefined ? {} : { next: then };
+  }
   const approved = approvedNext(root, s, e);
   if (approved) return { next: approved };
   const next = whatNext(s, e);
@@ -6914,6 +6943,7 @@ export const workHint = (
   e.kind === CHAT_KIND.TEXT ||
   e.kind === CHAT_KIND.RUN ||
   e.kind === CHAT_KIND.MERGED ||
+  (e.kind === CHAT_KIND.REQUEST && e.state === REQUEST_NEWS.RED) ||
   typeof e.other === 'string'
     ? progressHint(root, s)
     : {};
@@ -6935,7 +6965,10 @@ function isForWatch(root: string, s: string, e: Record<string, unknown>): boolea
   // A new passkey or phone is the server's line, for the agent to tell the user.
   if (e.from === FROM.CHAIN)
     return (
-      e.kind === CHAT_KIND.PASSKEY || e.kind === CHAT_KIND.PAIRED || e.kind === CHAT_KIND.MERGED
+      e.kind === CHAT_KIND.PASSKEY ||
+      e.kind === CHAT_KIND.PAIRED ||
+      e.kind === CHAT_KIND.MERGED ||
+      e.kind === CHAT_KIND.REQUEST
     );
   if (e.from !== FROM.USER) return false;
   // An approval's answer is reported by the `tw ask` that waits for it, but one of typed actions
@@ -9198,13 +9231,15 @@ export function startServer(opts: {
   }, pollMs);
   for (const s of sessionIds(root)) if (waitingOf(root, s).length) waits.add(s);
   let looking = false;
+  const strangers = new Set<string>();
   const requests = setInterval(() => {
     if (looking) return;
     looking = true;
-    void lookAtRequests(new Map(sessions), (s, repo, now) => {
-      if (isClosed(root, s) || !keepRequest(root, s, repo, now)) return;
-      const id = `m-${runId()}`;
-      chat(root, s, { from: FROM.CHAIN, kind: CHAT_KIND.MERGED, repo, n: now.n, id });
+    const linesOf = (s: string) => chatLines(root, s);
+    void lookAtRequests(new Map(sessions), linesOf, strangers, (s, news) => {
+      if (isClosed(root, s)) return;
+      tellRequest(root, s, news);
+      load(s); // the next look goes by what is on record now
     })
       .catch((err: unknown) => {
         console.error(`requests: ${message(err)}`);

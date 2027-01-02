@@ -96,6 +96,7 @@ import {
   PAGE_META,
   PANE_FILE,
   PROGRESS,
+  REQUEST_NEWS,
   RUN_ID,
   SECONDS_PER_DAY,
   SECONDS_PER_HOUR,
@@ -5397,6 +5398,7 @@ const ENTRY_DRAW: Readonly<Record<string, (e: ChatEntry) => HTMLElement | null>>
   'chain:passkey': passkeyNote,
   'chain:paired': pairedNote,
   'chain:merged': mergedNote,
+  'chain:request': requestNote,
   'claude:text': claudeText,
   'claude:window': claudeWindow,
   'claude:ask': askEntry,
@@ -6111,12 +6113,29 @@ function pairedNote(e: ChatEntry) {
     : null;
 }
 
-/** A request the session opened was merged: the host said so. */
-function mergedNote(e: ChatEntry) {
+/** The request a line of the host's news is about, linked when the session has its repo. */
+function requestOf(e: ChatEntry) {
   const repo = repoNamed(String(e.repo));
   const n = String(e.n);
   const link = repo && refLink(repo, `${repo.name}${wordsOf(repo).mark}${n}`, '!', n);
-  return noteEntry('chain', e.ts, link ?? `${String(e.repo)}!${n}`, ' was merged.');
+  return link ?? `${String(e.repo)}!${n}`;
+}
+
+/** A request the session opened was merged: the host said so. */
+function mergedNote(e: ChatEntry) {
+  const as = typeof e.commit === 'string' ? ` as ${sha7(e.commit)}` : '';
+  return noteEntry('chain', e.ts, requestOf(e), ` was merged${as}.`);
+}
+
+/** What else the host said of such a request: closed without a merge, or how its checks stand. */
+function requestNote(e: ChatEntry) {
+  const check = typeof e.check === 'string' ? `: ${e.check}` : '';
+  const said: Record<string, string> = {
+    [REQUEST_NEWS.CLOSED]: ' was closed without a merge.',
+    [REQUEST_NEWS.RED]: ` has a red check${check}.`,
+    [REQUEST_NEWS.GREEN]: ': all checks are green. It is ready for you to merge.',
+  };
+  return noteEntry('chain', e.ts, requestOf(e), said[String(e.state)] ?? ' has news.');
 }
 
 /** A passkey set up: this page's (`tw passkey reset` removes it) or a paired device's (Revoke). */

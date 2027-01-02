@@ -51,6 +51,17 @@ export interface MergeRequest {
   state: RequestState;
   /** Once merged: the commit to deploy. */
   merged?: string;
+  /** When it was opened. */
+  created?: string;
+  /** The last commit pushed to it. */
+  head?: string;
+}
+/** How the checks of a request's last commit stand. */
+export interface Checks {
+  /** The first red one's name; '' when the host names none. */
+  red?: string;
+  /** There is at least one, all finished, and none is red or was stopped. */
+  green: boolean;
 }
 
 /** What a comment is on. */
@@ -64,6 +75,8 @@ export interface Host {
   comments: (on: Thread) => Promise<Comment[]>;
   images: (text: string) => Attached[];
   request: (n: number) => Promise<MergeRequest>;
+  /** The checks of request `n`, whose last commit is `head`. */
+  checks: (n: number, head: string) => Promise<Checks>;
   /** The open requests from `branch` of this project. */
   requestsFrom: (branch: string) => Promise<MergeRequest[]>;
   /** What the host says `branch` is, when a push to it is the user's own to do; else null. */
@@ -387,6 +400,7 @@ interface LabRequest {
   title: string;
   description: string | null;
   state: string;
+  created_at?: string;
   sha?: string | null;
   merge_commit_sha?: string | null;
   squash_commit_sha?: string | null;
@@ -400,6 +414,7 @@ const LAB_REQUEST = Joi.object<LabRequest>({
   title: TEXT.required(),
   description: TEXT.allow(null).required(),
   state: TEXT.required(),
+  created_at: TEXT,
   sha: COMMIT,
   merge_commit_sha: COMMIT,
   squash_commit_sha: COMMIT,
@@ -422,8 +437,34 @@ const labRequest = (r: LabRequest): MergeRequest => {
     body: r.description ?? '',
     state: merged ? REQUEST_STATE.MERGED : open ? REQUEST_STATE.OPEN : REQUEST_STATE.CLOSED,
     ...(merged && sha ? { merged: sha } : {}),
+    ...(r.created_at === undefined ? {} : { created: r.created_at }),
+    ...(r.sha ? { head: r.sha } : {}),
   };
 };
+interface LabPipeline {
+  head_pipeline?: { id: number; sha: string; status: string } | null;
+}
+const LAB_PIPELINE = Joi.object<LabPipeline>({
+  head_pipeline: Joi.object({
+    id: Joi.number().required(),
+    sha: TEXT.required(),
+    status: TEXT.required(),
+  })
+    .unknown()
+    .allow(null),
+});
+interface LabJob {
+  name: string;
+  status: string;
+  allow_failure?: boolean;
+}
+const LAB_JOBS = Joi.array().items(
+  Joi.object<LabJob>({
+    name: TEXT.required(),
+    status: TEXT.required(),
+    allow_failure: Joi.boolean(),
+  }),
+);
 
 function gitlab(repo: OnHost, tool: Tool): Host {
   const id = encodeURIComponent(new URL(repo.web).pathname.slice(1));
@@ -485,6 +526,19 @@ function gitlab(repo: OnHost, tool: Tool): Host {
     request: async (n) => {
       const path = `/merge_requests/${String(n)}`;
       return labRequest(mustShape(path, await api(path), LAB_REQUEST));
+    },
+    checks: async (n, head) => {
+      const path = `/merge_requests/${String(n)}`;
+      const line = mustShape(path, await api(path), LAB_PIPELINE).head_pipeline;
+      // After a push the last pipeline is the older commit's for a moment.
+      if (line?.sha !== head) return { green: false };
+      if (line.status === 'success') return { green: true };
+      const jobs = `/pipelines/${String(line.id)}/jobs`;
+      const red = mustShape(jobs, await all(jobs), LAB_JOBS).find(
+        (x) => x.status === 'failed' && x.allow_failure !== true,
+      );
+      if (red) return { red: red.name, green: false };
+      return { ...(line.status === 'failed' ? { red: '' } : {}), green: false };
     },
     requestsFrom: async (branch) => {
       const path = `/merge_requests?state=opened&source_branch=${encodeURIComponent(branch)}`;
@@ -566,6 +620,8 @@ interface HubRequest {
   title: string;
   body?: string | null;
   state: string;
+  created_at?: string;
+  head?: { sha: string };
   merged_at?: string | null;
   merge_commit_sha?: string | null;
 }
@@ -575,6 +631,8 @@ const HUB_REQUEST = Joi.object<HubRequest>({
   title: TEXT.required(),
   body: TEXT.allow(null),
   state: TEXT.required(),
+  created_at: TEXT,
+  head: Joi.object({ sha: TEXT.required() }).unknown(),
   merged_at: TEXT.allow(null),
   merge_commit_sha: COMMIT,
 });
@@ -589,7 +647,32 @@ const hubRequest = (r: HubRequest): MergeRequest => ({
       ? REQUEST_STATE.OPEN
       : REQUEST_STATE.CLOSED,
   ...(r.merged_at && r.merge_commit_sha ? { merged: r.merge_commit_sha } : {}),
+  ...(r.created_at === undefined ? {} : { created: r.created_at }),
+  ...(r.head ? { head: r.head.sha } : {}),
 });
+/** GitHub has two kinds: check runs (Actions and apps), and the older commit statuses. */
+interface HubRuns {
+  total_count: number;
+  check_runs: { name: string; conclusion: string | null }[];
+}
+const HUB_RUNS = Joi.object<HubRuns>({
+  total_count: Joi.number().required(),
+  check_runs: Joi.array()
+    .items(Joi.object({ name: TEXT.required(), conclusion: TEXT.allow(null).required() }).unknown())
+    .required(),
+});
+interface HubStatuses {
+  total_count: number;
+  statuses: { context: string; state: string }[];
+}
+const HUB_STATUSES = Joi.object<HubStatuses>({
+  total_count: Joi.number().required(),
+  statuses: Joi.array()
+    .items(Joi.object({ context: TEXT.required(), state: TEXT.required() }).unknown())
+    .required(),
+});
+const HUB_RED = new Set(['failure', 'error', 'timed_out', 'startup_failure', 'action_required']);
+const HUB_GREEN = new Set(['success', 'neutral', 'skipped']);
 
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 /** An image in markdown, or the `<img>` tag GitHub writes for a pasted one. */
@@ -693,6 +776,23 @@ function github(repo: OnHost, tool: Tool): Host {
     request: async (n) => {
       const at = `/pulls/${String(n)}`;
       return hubRequest(mustShape(at, await api(at), HUB_REQUEST));
+    },
+    checks: async (_n, head) => {
+      const at = `/commits/${head}`;
+      const page = `?per_page=${String(PAGE)}`;
+      const [runs, older] = await Promise.all([
+        api(`${at}/check-runs${page}`).then((x) => mustShape(at, x, HUB_RUNS)),
+        api(`${at}/status${page}`).then((x) => mustShape(at, x, HUB_STATUSES)),
+      ]);
+      const ended = [
+        ...runs.check_runs.map((x) => ({ name: x.name, as: x.conclusion ?? '' })),
+        ...older.statuses.map((x) => ({ name: x.context, as: x.state })),
+      ];
+      const red = ended.find((x) => HUB_RED.has(x.as));
+      if (red) return { red: red.name, green: false };
+      // ponytail: reads the first page of each; with more checks than that it never says green.
+      const all = ended.length === runs.total_count + older.total_count;
+      return { green: all && ended.length > 0 && ended.every((x) => HUB_GREEN.has(x.as)) };
     },
     requestsFrom: async (branch) => {
       const head = encodeURIComponent(`${path.split('/')[0] ?? ''}:${branch}`);

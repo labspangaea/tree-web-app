@@ -146,9 +146,16 @@ export const CHAT_KIND = {
   SAVE: 'save',
   /** The host says a request the session opened was merged (`repo`, `n`): its watch hands it on. */
   MERGED: 'merged',
+  /**
+   * What else the host says of such a request (`repo`, `n`, `state`: `REQUEST_NEWS`): closed without a
+   * merge, or the checks of its last `commit`. Its watch hands it on.
+   */
+  REQUEST: 'request',
   /** The guard's judge turned off or on (`mode`, session.json `guard`): its watch hands it on. */
   GUARD: 'guard',
 } as const;
+
+export const REQUEST_NEWS = { CLOSED: 'closed', RED: 'red', GREEN: 'green' } as const;
 
 /**
  * The tags of page.html the server fills in, by name: the page's token (every request

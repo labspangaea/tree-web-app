@@ -260,3 +260,48 @@ it('a program that is not there is named with how to get it; any other error is 
   expect(startError('gh', { code: 'ENOENT' }).message).toContain('gh is not installed (brew');
   expect(startError('gh', new Error('no right to run it')).message).toBe('no right to run it');
 });
+
+describe('the checks of a request', () => {
+  const HEAD = 'a'.repeat(40);
+  const runs = (...of: [string, string | null][]) => ({
+    total_count: of.length,
+    check_runs: of.map(([name, conclusion]) => ({ name, conclusion })),
+  });
+  const hub = (made: object, statuses: { context: string; state: string }[] = []) => {
+    const older = { state: 'x', total_count: statuses.length, statuses };
+    tool('TREE_WEB_GH', `*/check-runs*) ${said(made)}\n*/status*) ${said(older)}`);
+    return hostOf(HUB).checks(6, HEAD);
+  };
+  it('on GitHub: check runs and the older statuses count together', async () => {
+    expect(await hub(runs())).toEqual({ green: false });
+    expect(await hub(runs(['a', 'success'], ['b', null]))).toEqual({ green: false });
+    expect(await hub(runs(['a', 'success'], ['b', 'cancelled']))).toEqual({ green: false });
+    expect(await hub(runs(['a', 'success'], ['b', 'neutral']))).toEqual({ green: true });
+    const ok = runs(['a', 'success']);
+    expect(await hub(ok, [{ context: 'ci', state: 'pending' }])).toEqual({ green: false });
+    expect(await hub(ok, [{ context: 'ci', state: 'success' }])).toEqual({ green: true });
+    expect(await hub(ok, [{ context: 'ci', state: 'error' }])).toEqual({ red: 'ci', green: false });
+    // More than one page: what was not read may be red.
+    expect(await hub({ ...ok, total_count: 101 })).toEqual({ green: false });
+  });
+
+  const lab = (status: string | null, jobs: object[] = [], sha = HEAD) => {
+    const line = { head_pipeline: status === null ? null : { id: 5, sha, status } };
+    tool('TREE_WEB_GLAB', `*/pipelines/5/jobs*) ${said(jobs)}\n*/merge_requests/6) ${said(line)}`);
+    return hostOf(LAB).checks(6, HEAD);
+  };
+  it('on GitLab: the last pipeline, and its first failed job that may not fail', async () => {
+    const [soft, hard] = [
+      { name: 'audit', status: 'failed', allow_failure: true },
+      { name: 'unit', status: 'failed', allow_failure: false },
+    ];
+    expect(await lab(null)).toEqual({ green: false });
+    expect(await lab('running', [soft])).toEqual({ green: false });
+    expect(await lab('running', [soft, hard])).toEqual({ red: 'unit', green: false });
+    expect(await lab('success')).toEqual({ green: true });
+    expect(await lab('canceled')).toEqual({ green: false });
+    expect(await lab('failed')).toEqual({ red: '', green: false });
+    // The pipeline of the commit before the last push says nothing about this one.
+    expect(await lab('success', [], 'b'.repeat(40))).toEqual({ green: false });
+  });
+});
