@@ -838,7 +838,7 @@ function emptyEl() {
     'section',
     { class: 'state' },
     icon(ICON.check),
-    h('h2', {}, 'Nothing waits on you'),
+    h('h2', {}, 'Nothing to answer here'),
     h('p', {}, 'Claude’s approvals and ❓ show here as they come, while this page is open.'),
   );
 }
