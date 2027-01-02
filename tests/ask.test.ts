@@ -64,3 +64,20 @@ it('a refused dialog gives one command per question, and names the other session
   expect(hookOutput(start, [], 'tw')).toBe('');
   expect(hookOutput({ ...event, tool_input: {} }, [session('y')], 'tw')).toBe('');
 });
+
+it('says that answers come by themselves only when it is told so; else it names the watch', () => {
+  const dialog = {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'AskUserQuestion',
+    tool_input: { questions: [{ question: 'Which?', header: 'H', options: [{ label: 'A' }] }] },
+  };
+  for (const event of [{ hook_event_name: 'SessionStart' }, dialog]) {
+    const plain = hookOutput(event, [session('y')], 'tw');
+    expect(plain).toContain('through tw watch y');
+    expect(plain).not.toContain('by itself');
+    const armed = hookOutput(event, [session('y')], 'tw', true);
+    expect(armed).toContain('to you by');
+    expect(armed).not.toMatch(/tw watch|Monitor/);
+    expect(armed).toContain(event === dialog ? 'again with the header' : 'tw brief y');
+  }
+});
