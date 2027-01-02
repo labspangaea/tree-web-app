@@ -1,7 +1,8 @@
 /**
  * A paired phone's own view. tw.ts serves phone.html at / on the LAN listener to a paired
  * device and bundles this file at /phone.js; the host's page is never served there. It shows the
- * bell across the open sessions and nothing else: each approval with what it would post (its
+ * bell across the open sessions, and each session's status line as the page has it (`lineOf`; its lists
+ * and Claude's answers stay on the page), and nothing else: each approval with what it would post (its
  * pinned copies, each folded under "Show what will be posted", ❓7), Approve (this phone's own
  * passkey: Face ID or a fingerprint) and Decline, and each open ❓ with its options, picked and
  * then Decide. No messages, runs or windows: `MAY` lets a device post nothing more, and `MAY_READ`
@@ -31,6 +32,8 @@ import {
   pinFolds,
   post,
   askSig,
+  lineSays,
+  liveLineFields,
   remaining,
   signWithPasskey,
   type AskChallenge,
@@ -53,10 +56,16 @@ import {
   opt,
   type Guard,
 } from '../shared/narrow';
+import { lineOf, type LineRun, type LiveLine } from './live';
 import { ASK_STATE, HTTP, MS_PER_SECOND, isQuestionsPane } from '../shared/wire';
 
+/** What a session's line is made of (tw.ts's `phoneLine`). */
+interface LineParts {
+  live?: LiveLine;
+  run?: LineRun;
+}
 /** GET /api/sessions, all a paired device gets of it (tw.ts's `bellSessions`). */
-interface Session {
+interface Session extends LineParts {
   id: string;
   /** What waits on the user there (the bell's count). */
   pending: number;
@@ -94,7 +103,13 @@ type ApprovalCan = 'ok' | 'nokey' | 'predates' | 'expired';
 const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
 const enc = encodeURIComponent;
 const sPath = (s: string) => `/api/s/${enc(s)}`;
+const linePartFields = {
+  live: opt(isShape<LiveLine>(liveLineFields)),
+  run: opt(isShape<LineRun>({ text: isString, at: isNumber, count: isNumber })),
+};
+const isLineEvent = isShape<LineParts & { s: string }>({ ...linePartFields, s: isString });
 const isSession = isShape<Session>({
+  ...linePartFields,
   id: isString,
   pending: isNumber,
   unwatched: opt(isBoolean),
@@ -130,6 +145,8 @@ const ASK_LABEL: Partial<Record<string, string>> = {
 const view = {
   loaded: false,
   sessions: [] as Session[],
+  /** Each session's line, as last told. Emptied when the stream breaks or the phone slept: then none is known. */
+  lines: new Map<string, LineParts>(),
   items: [] as Item[],
   passkey: null as PasskeyStatus | null,
   conn: 'connecting' as Conn,
@@ -148,7 +165,10 @@ const onYou = (it: PendingItem) => it.kind === 'approval' || it.state === 'open'
 
 /** Everything waiting, across the open sessions: approvals first (the soonest to expire), then ❓. */
 async function load() {
+  const asked = Date.now();
   const sessions = await call('/api/sessions', arrayOf(isSession));
+  // At once, as the stream goes on meanwhile; not an answer from before the phone slept.
+  if (Date.now() - asked < SILENCE_MS) view.lines = new Map(sessions.map((x) => [x.id, x]));
   const lists = await Promise.all(
     sessions
       .filter((x) => x.pending > 0)
@@ -227,12 +247,23 @@ function connect() {
       refresh(); // what changed while the stream was down
     }
   };
-  es.addEventListener('open', heard);
+  es.addEventListener('open', () => {
+    const was = view.conn;
+    heard();
+    if (was === 'live') refresh(); // a new stream in place of one that looked live: what it missed
+  });
   es.addEventListener('ping', heard);
   // A device hears only the `fs` events that can change what waits (tw.ts's `BELL_PATH`).
   es.addEventListener('fs', () => {
     heard();
     scheduleRefresh();
+  });
+  es.addEventListener('live', (ev: MessageEvent<string>) => {
+    heard();
+    const told: unknown = JSON.parse(ev.data);
+    if (!isLineEvent(told)) return;
+    view.lines.set(told.s, told);
+    renderLines();
   });
   es.addEventListener('error', () => {
     // Closed for good (a 401 after a revoke, a refused stream): find out why; else it retries itself.
@@ -263,6 +294,7 @@ addEventListener('online', () => void probe());
 // A phone suspends a page in the background; back in front, the stream may be long gone.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && view.conn !== 'unpaired') {
+    view.lines.clear();
     void probe();
     refresh();
   }
@@ -278,6 +310,7 @@ const CONN_TEXT: Record<Conn, string> = {
 function setConn(next: Conn) {
   if (view.conn === 'unpaired' || view.conn === next) return;
   view.conn = next;
+  view.lines.clear();
   $('#conn').dataset.state = next;
   $('#conn-text').textContent = CONN_TEXT[next];
   render();
@@ -304,6 +337,7 @@ function render() {
           : 'empty';
   renderCount();
   renderBanner();
+  renderLines();
   const keyless = view.loaded && view.sessions.length > 0 && view.passkey?.registered === false;
   $('#setup').hidden = view.conn === 'unpaired' || !keyless;
   const setupBtn = $(SETUP_BTN);
@@ -363,6 +397,50 @@ function renderBanner() {
   el.dataset.tone =
     view.error && view.conn !== 'offline' && view.conn !== 'reconnecting' ? 'error' : 'warn';
   el.textContent = text;
+}
+
+/** Each session's line, in the page's words; its name alone while the line isn't known. */
+function renderLines() {
+  const box = $('#now');
+  const shown = view.loaded && view.conn !== 'unpaired' ? view.sessions : [];
+  box.hidden = !shown.length;
+  const ids = shown.map((x) => x.id).join(' ');
+  if (box.dataset.ids !== ids) {
+    box.dataset.ids = ids;
+    const row = ({ id }: Session) =>
+      h(
+        'li',
+        {},
+        h(
+          'p',
+          { class: 'card-k' },
+          h('span', { class: 'now-w' }),
+          sessionLabel(id),
+          h('time', { class: 'exp' }),
+        ),
+        h('p', { class: 'now-t' }),
+      );
+    fill(box, shown.map(row));
+  }
+  // After a sleep the clock runs on before anything else does: what is known is old by then.
+  const live = view.conn === 'live' && Date.now() - lastEvent < SILENCE_MS;
+  shown.forEach((x, i) => {
+    const row = box.children[i];
+    const parts = live ? view.lines.get(x.id) : undefined;
+    if (!(row instanceof HTMLElement)) return;
+    const now = lineOf({ live: parts?.live ?? null, bell: x.pending, run: parts?.run }, Date.now());
+    const { word, text, time } = lineSays(now);
+    row.dataset.state = parts ? now.state : '';
+    for (const [sel, value] of [
+      ['.now-w', word],
+      ['.exp', time],
+      ['.now-t', text],
+    ] as const) {
+      const el = row.querySelector(sel);
+      const said = parts ? value : '';
+      if (el && el.textContent !== said) el.textContent = said;
+    }
+  });
 }
 
 /** Cards in the items' order: kept ones keep their state and focus; answered ones linger, then go. */
@@ -781,6 +859,7 @@ function unpairedEl() {
 
 // Each approval's countdown; one that runs out turns its card to expired, and the list is read again.
 setInterval(() => {
+  renderLines();
   for (const el of document.querySelectorAll<HTMLElement>('[data-until]'))
     el.textContent = `${remaining(el.dataset.until!)} left`;
   for (const c of cards.values()) {

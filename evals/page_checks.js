@@ -6292,6 +6292,165 @@ async (page) => {
     await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
   };
 
+  /** A path of the server, read as this page reads it. */
+  const readAt = (path) => page.evaluate(async (at) => (await pageFetch(at, { cache: 'no-store' })).text(), path);
+  /** As a paired device gets it (tw.ts `bellSessions`, `phoneLine`), without what only the page may see. */
+  const phoneLine = async (id) => {
+    const { live } = JSON.parse(await readAt(`/api/s/${id}/live`));
+    if (!live) return {};
+    const { runs, ends, ...line } = live;
+    return { live: line };
+  };
+  /**
+   * The phone's own view in a second tab: its HTML from the fixture's record, its script and the API from
+   * this server. `tab.revoked` turns every request away; `say` is an event on its stream.
+   */
+  const phoneTab = async () => {
+    const html = JSON.parse(await readAt(`/api/s/${s}/runs/20261202-090000-9b9b`)).output[0];
+    const js = await readAt('/phone.js');
+    const phone = await page.context().newPage();
+    const tab = { phone, read: readAt, revoked: false };
+    await phone.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        static CLOSED = 2;
+        constructor() {
+          super();
+          this.readyState = 1;
+          window.stream = this;
+          const say = (name, data = '{}') => this.dispatchEvent(new MessageEvent(name, { data }));
+          setTimeout(() => say('open'), 20);
+          setInterval(() => window.asleep || say('ping'), 1000);
+        }
+        close() {}
+      };
+    });
+    await phone.route('http://phone.test/**', async (r) => {
+      const path = new URL(r.request().url()).pathname;
+      if (path === '/') return r.fulfill({ contentType: 'text/html', body: html });
+      if (path === '/phone.js') return r.fulfill({ contentType: 'text/javascript', body: js });
+      if (tab.revoked) return r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"not paired"}' });
+      const body = await readAt(path);
+      if (path !== '/api/sessions') return r.fulfill({ contentType: 'application/json', body });
+      const list = await Promise.all(
+        JSON.parse(body).map(async ({ id, pending, unwatched, blocked }) => ({
+          id,
+          pending,
+          ...(unwatched ? { unwatched: true } : {}),
+          ...(blocked ? { blocked: { title: blocked.title, why: blocked.why } } : {}),
+          ...(await phoneLine(id)),
+        })),
+      );
+      return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
+    });
+    tab.say = (name, data) =>
+      phone.evaluate(
+        ([n, x]) => window.stream.dispatchEvent(new MessageEvent(n, { data: JSON.stringify(x) })),
+        [name, data],
+      );
+    return tab;
+  };
+
+  await check(
+    "A paired phone shows each open session's line under its name, in the words of the page's line: what Claude does and since when, the next call without a reload, TERMINAL with no button for it; after a sleep nothing until it has read again, then what is so now; none once it is revoked; inside the screen at 320 and 390 px",
+    async () => {
+      const r = {};
+      try {
+        await goneOpen();
+        await tellLive('work');
+        r.page = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        r.open = (await openSessions()).sort();
+        const tab = await phoneTab();
+        const { phone } = tab;
+        try {
+          const row = (x) =>
+            phone.evaluate((id) => {
+              const all = [...document.querySelectorAll('#now > li')];
+              const li = all.find((y) => y.querySelector('.sess').textContent === id);
+              const text = (sel) => li?.querySelector(sel)?.textContent;
+              const { left, right } = li?.getBoundingClientRect() ?? {};
+              return {
+                names: all.map((y) => y.querySelector('.sess').textContent).sort(),
+                word: text('.now-w'),
+                text: text('.now-t'),
+                time: text('.exp'),
+                buttons: document.querySelectorAll('#now :is(button, a, input)').length,
+                fits: left >= 0 && right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+              };
+            }, x);
+          const rowUntil = (fits, ms) =>
+            until(async () => {
+              const x = await row('ui-gone');
+              return { ok: fits(x), ...x };
+            }, ms);
+          const word = (w) => (x) => x.word === w;
+          await phone.setViewportSize({ width: 390, height: 844 });
+          await phone.goto('http://phone.test/');
+          r.work = await rowUntil(word('> WORKING'));
+          // The fixture's agent reports a little later than it is told to.
+          const told = (fits) =>
+            until(async () => {
+              const line = await phoneLine('ui-gone');
+              return { ok: !!line.live && fits(line.live), line };
+            });
+          await tellLive('permission');
+          const { line } = await told((x) => x.asked);
+          await tab.say('live', { s: 'ui-gone', ...line });
+          r.asks = await rowUntil(word('! TERMINAL'));
+          if (out) await phone.screenshot({ path: `${out}/phone-line-390.png` });
+          await phone.setViewportSize({ width: 320, height: 844 });
+          r.small = await row('ui-gone');
+          // An hour's sleep: the clock goes on, nothing is heard, and Claude goes on meanwhile.
+          await phone.evaluate(() => {
+            window.asleep = true;
+            window.awake = Date.now;
+            Date.now = () => window.awake.call(Date) + 3600000;
+          });
+          r.slept = await rowUntil(word(''), 3000);
+          await tellLive('batch');
+          await told((x) => !x.asked);
+          await tellLive('work');
+          await told((x) => /tests/.test(x.text));
+          await phone.evaluate(() => {
+            Date.now = window.awake;
+            window.asleep = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+          r.woke = await rowUntil((x) => x.word !== '');
+          tab.revoked = true;
+          await phone.evaluate(() => {
+            window.stream.readyState = 2;
+            window.stream.dispatchEvent(new Event('error'));
+          });
+          r.revoked = await until(async () => ({
+            ok: await phone.evaluate(() => document.querySelector('#now').hidden && document.body.dataset.state === 'unpaired'),
+          }));
+        } finally {
+          await phone.close();
+          await page.bringToFront();
+        }
+        await tellLive('stop');
+      } finally {
+        await goneClosed();
+      }
+      const works = (x) => x.word === r.page.word && x.text === r.page.text && /^\d:\d\d$/.test(x.time) && x.fits;
+      return {
+        passed:
+          works(r.work) &&
+          r.work.names.join() === r.open.join() &&
+          r.asks.text === 'asked for permission there' &&
+          /^\d+:\d\d ago$/.test(r.asks.time) &&
+          r.asks.buttons === 0 &&
+          r.small.fits &&
+          r.slept.ok &&
+          r.slept.text === '' &&
+          r.slept.time === '' &&
+          works(r.woke) &&
+          r.revoked.ok,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
   await check(
     'A click on the line, or Enter, unfolds upward what runs now and what ended last, each with its time, the step in progress above them; Esc, the line or a click beside it folds it again, and the focus stays on the line; once it is your turn the line opens the bell instead; whole at 1440 and 390 px',
     async () => {
@@ -6650,43 +6809,11 @@ async (page) => {
     },
   );
 
-  // The phone's own view in a second tab: its HTML from the fixture's record, its script and the API from this server.
   await check(
     "The phone's banner says that messages and replies are blocked, until when and why, inside the screen at 320, 390 and 1024 px, and goes when the limit is over",
     async () => {
-      const read = (path) => page.evaluate(async (at) => (await pageFetch(at, { cache: 'no-store' })).text(), path);
-      const html = JSON.parse(await read(`/api/s/${s}/runs/20261202-090000-9b9b`)).output[0];
-      const js = await read('/phone.js');
-      const phone = await page.context().newPage();
+      const { phone, read } = await phoneTab();
       try {
-        await phone.addInitScript(() => {
-          window.EventSource = class extends EventTarget {
-            constructor() {
-              super();
-              this.readyState = 1;
-              window.stream = this;
-              const say = (name, data = '{}') => this.dispatchEvent(new MessageEvent(name, { data }));
-              setTimeout(() => say('open'), 20);
-              setInterval(() => say('ping'), 1000);
-            }
-            close() {}
-          };
-        });
-        await phone.route('http://phone.test/**', async (r) => {
-          const path = new URL(r.request().url()).pathname;
-          if (path === '/') return r.fulfill({ contentType: 'text/html', body: html });
-          if (path === '/phone.js') return r.fulfill({ contentType: 'text/javascript', body: js });
-          const body = await read(path);
-          if (path !== '/api/sessions') return r.fulfill({ contentType: 'application/json', body });
-          // As a paired device gets it (tw.ts), without what only the page may see.
-          const list = JSON.parse(body).map(({ id, pending, unwatched, blocked }) => ({
-            id,
-            pending,
-            ...(unwatched ? { unwatched: true } : {}),
-            ...(blocked ? { blocked: { title: blocked.title, why: blocked.why } } : {}),
-          }));
-          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
-        });
         // This page is behind the phone's tab now, so the server is asked, not the page.
         const stopped = async (yes) =>
           until(async () => ({ ok: /"blocked"/.test(await read('/api/sessions')) === yes }), 20000);
