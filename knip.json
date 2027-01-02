@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "app/{tw,page,phone}.ts",
-    "scripts/lint.ts",
+    "scripts/{lint,test}.ts",
     "tests/*.test.ts",
     "evals/{page_fixture,run_guard_eval}.ts"
   ],

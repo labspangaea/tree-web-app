@@ -126,8 +126,10 @@ export const act = (root: string, s: string, body: { do: string } & Record<strin
 /** `tw step add`. */
 export const addStep = (root: string, s: string, step: string) =>
   act(root, s, { do: 'step', step });
-async function working(root: string, s: string, work: (ask: Ask) => Promise<unknown>) {
-  const id = String(field(await asking(root, work), 'id'));
+/** `on`: the port of an app that runs on `root` already. A new one looks first at the repos of all sessions there. */
+async function working(root: string, s: string, work: (ask: Ask) => Promise<unknown>, on?: number) {
+  const there: Ask = (path, body) => askApp({ root, port: on ?? 0 }, path, body);
+  const id = String(field(await (on === undefined ? asking(root, work) : work(there)), 'id'));
   return JSON.parse(readFileSync(join(root, s, 'runs', `${id}.json`), 'utf8')) as Run;
 }
 
@@ -181,16 +183,26 @@ export async function collect(ask: Ask, at: Path, fields: object): Promise<unkno
 }
 
 /** `glab`: the one that stands in, for this call. */
-export async function newSession(root: string, s: string, spec: SessionSpec, glab?: string) {
+export async function newSession(
+  root: string,
+  s: string,
+  spec: SessionSpec,
+  glab?: string,
+  on?: number,
+) {
   const before = process.env.TREE_WEB_GLAB;
   if (glab !== undefined) process.env.TREE_WEB_GLAB = glab;
   try {
-    return await working(root, s, (ask) =>
-      collect(ask, `/api/s/${s}`, {
-        ...spec,
-        issue: [spec.issue].flat(),
-        steps: Object.entries(spec.steps).map(([name, d]) => `${d.repo}:${name}=${d.cmd}`),
-      }),
+    return await working(
+      root,
+      s,
+      (ask) =>
+        collect(ask, `/api/s/${s}`, {
+          ...spec,
+          issue: [spec.issue].flat(),
+          steps: Object.entries(spec.steps).map(([name, d]) => `${d.repo}:${name}=${d.cmd}`),
+        }),
+      on,
     );
   } finally {
     if (before !== undefined) process.env.TREE_WEB_GLAB = before;
@@ -333,7 +345,7 @@ export async function resumeQuery(
   return field(field(said, 'run'), 'ok') === true ? 0 : 1;
 }
 
-// ---- more of the plugin's verbs, for tw.test.ts ---------------------------------------------
+// ---- more of the plugin's verbs, for tw*.test.ts --------------------------------------------
 
 /** One request to the app of `root`, which runs for it alone. */
 export const askAlone = (root: string, path: Path, body?: object) =>

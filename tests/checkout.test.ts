@@ -8,7 +8,7 @@ import { git, tempDirs, write } from './testkit';
 /**
  * checkout.ts's and git.ts's parts on their own: what counts as a checkout, git in a folder that is not there,
  * and one key per project. What the chains, the CLI and the server make of them (reading code in
- * another session's checkout, refusing, the message's command pasted) is in tw.test.ts ("a repo
+ * another session's checkout, refusing, the message's command pasted) is in twbranch.test.ts ("a repo
  * whose folder is gone"); a resume's use of them in store.test.ts.
  */
 const { temp, clean } = tempDirs();

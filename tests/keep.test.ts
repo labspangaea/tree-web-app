@@ -3,198 +3,42 @@
  * it as it is here, `tw resume` replaces only a folder the store has, and what either takes away is
  * set aside first. Real git, local bare repos as the store, two roots as two machines.
  */
-import { afterAll, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, describe, expect, it } from 'bun:test';
 import {
   appendFileSync,
   existsSync,
   readFileSync,
   readdirSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { imageStem } from '../app/digest';
-import { runChain } from '../app/chain';
-import type { GuardDeps } from '../app/guard';
+import { KEPT_SAVES, runGit, setStore, storeSessions, storeState } from '../app/store';
+import { forgetSession } from '../app/tw';
+import { FAKE_PAT, git, write } from './testkit';
+import { resumeQuery } from './door.suite';
 import {
-  KEPT_SAVES,
-  runGit,
-  setStore,
-  storeSave,
-  storeSessions,
-  storeState,
-  type GitRunner,
-} from '../app/store';
-import { confirmVerb, forgetSession, resumeQuery as resumeIt, resumeSession } from '../app/tw';
-import { field } from '../shared/narrow';
-import { FAKE_PAT, git, storePasskey, tempDirs, write } from './testkit';
-import { addStep, askAlone, ladder, refusal, resumeQuery, runStep } from './door.suite';
-import { softKey } from './softkey';
+  IMAGE,
+  type Resume,
+  after,
+  clean,
+  deps,
+  failing,
+  forget,
+  holder,
+  later,
+  onRemote,
+  printed,
+  quiet,
+  resume,
+  save,
+  savedOnce,
+  shut,
+  text,
+  world,
+} from './keep.suite';
 
-const { temp, clean } = tempDirs();
 afterAll(clean);
-
-const quiet: GuardDeps = {
-  gitleaks: () => Promise.resolve([]),
-  judge: (req) =>
-    Promise.resolve(
-      req.items.map((i) => ({
-        id: i.id,
-        breached: false,
-        verdicts: [{ name: 'Prompt Injection Guard', safety_level: 'safe', reason: 'safe' }],
-      })),
-    ),
-};
-const IMAGE = `${imageStem(Buffer.from('pixels'))}.png`;
-
-/** A bare store, a checkout `app` and `machine()`, a root whose store is that bare repo. */
-function world() {
-  const dir = temp('keep-');
-  const bare = join(dir, 'store.git');
-  git(dir, 'init', '-q', '--bare', '-b', 'main', bare);
-  const app = join(dir, 'app');
-  git(dir, 'init', '-q', '-b', 'main', app);
-  write(app, { 'a.txt': 'a\n' });
-  git(app, 'add', '.');
-  git(app, 'commit', '-qm', 'first');
-  let n = 0;
-  const machine = async () => {
-    n += 1;
-    const root = join(dir, `m${String(n)}`);
-    await setStore(root, `file://${bare}`, 'terminal');
-    return root;
-  };
-  /** Closed session `s` in `root`: an issue pane, a chat, an image and `steps`. */
-  const session = (root: string, s: string, steps: Record<string, string> = {}) => {
-    const sha = git(app, 'rev-parse', 'HEAD');
-    const web = 'https://gitlab.example.com/group/app';
-    write(join(root, s), {
-      'session.json': JSON.stringify({
-        title: 'demo',
-        issue: { repo: 'app', iid: 7, url: `${web}/-/issues/7` },
-        repos: [{ name: 'app', path: app, ref: 'HEAD', sha, web, on_remote: false }],
-        steps: Object.fromEntries(
-          Object.entries(steps).map(([k, cmd]) => [k, { repo: 'app', cmd }]),
-        ),
-        closed: '2026-12-18T18:00:00.000Z',
-      }),
-      '0-issue/0-issue.md': `# issue\n\n![x](/api/s/${s}/asset/${IMAGE})\n`,
-      '1-notes/0-n.md': 'note\n',
-      'chat.jsonl': '',
-      [`assets/${IMAGE}`]: 'pixels',
-    });
-  };
-  /** A clone of the store whose changes `edit` makes are pushed. */
-  const edited = (edit: (clone: string) => void) => {
-    const clone = temp('keep-edit-');
-    git(clone, 'clone', '-q', bare, '.');
-    edit(clone);
-    git(clone, 'add', '-A');
-    git(clone, 'commit', '-qm', 'edit');
-    git(clone, 'push', '-q', 'origin', 'HEAD:main');
-  };
-  return { dir, bare, app, machine, session, edited };
-}
-type Forget = Parameters<typeof forgetSession>[3];
-const deps = { guard: quiet, findMr: () => Promise.resolve(undefined) };
-/** Each forget a second after the last: a save's folder is named by its second. */
-let tick = Date.now();
-const forget = (root: string, s: string, opts: Forget = {}) =>
-  forgetSession(root, s, 'work', { deps, now: new Date((tick += 1000)), ...opts }).then(
-    (r) => ({ ok: true as const, r, why: '' }),
-    (err: unknown) => ({ ok: false as const, r: undefined, why: String(err) }),
-  );
-/** `tw save`, a second after the last save as well. */
-const save = async (
-  root: string,
-  s: string,
-  opts: Partial<Parameters<typeof storeSave>[2]> = {},
-) => {
-  const { input, steps } = storeSave(root, s, {
-    ...{ views: { brief: () => '', treeAscii: () => ({ ok: true, ascii: '' }) }, profile: 'work' },
-    ...{ deps, now: new Date((tick += 1000)), ...opts },
-  });
-  const run = await runChain('save', input, steps);
-  const failed = run.steps.find((x) => !x.ok);
-  return { ...run, why: failed ? `${failed.name}: ${failed.note ?? ''}` : '' };
-};
-type Resume = Parameters<typeof resumeSession>[3];
-const resume = (root: string, s: string, app: string, opts: Resume = {}) =>
-  resumeSession(root, s, 'work', {
-    ...{ repos: { app }, guard: quiet, progress: () => undefined },
-    ...opts,
-  });
-const text = (root: string, s: string, path: string) => readFileSync(join(root, s, path), 'utf8');
-/** x-1 of a machine, saved. */
-const savedOnce = async () => {
-  const w = world();
-  const root = await w.machine();
-  w.session(root, 'x-1');
-  expect((await save(root, 'x-1')).why).toBe('');
-  return { w, root };
-};
-/** Closes session `s`, as the page does. */
-const shut = (root: string, s: string) => {
-  const session = JSON.parse(text(root, s, 'session.json')) as object;
-  write(join(root, s), { 'session.json': JSON.stringify({ ...session, closed: 'x' }) });
-};
-const onRemote = (bare: string) => git(bare, 'ls-tree', '-r', '--name-only', 'main').split('\n');
-/** Runs `then` once, right after git's first `verb`. */
-const after = (verb: string, then: () => void): GitRunner => {
-  let done = false;
-  return async (args, o) => {
-    const r = await runGit(args, o);
-    if (!done && args.includes(verb)) {
-      done = true;
-      then();
-    }
-    return r;
-  };
-};
-/**
- * Another tw that holds session `s`'s lock from now on, for half a second, and then writes a pane
- * in it, if the session is still there: `held()` returns once it holds the lock, `end()` is what it
- * found.
- */
-const holder = (root: string, s: string, dir: string) => {
-  const [file, log] = [join(dir, 'holder.ts'), join(dir, `held-${s}`)];
-  const lock = join(import.meta.dir, '../app/lock');
-  writeFileSync(
-    file,
-    `import { existsSync, writeFileSync } from 'node:fs';
-const { withLock } = await import(${JSON.stringify(lock)});
-const [root, s, log] = process.argv.slice(2);
-withLock(root, s, () => {
-  writeFileSync(log, '');
-  Bun.sleepSync(500);
-  const there = existsSync(\`\${root}/\${s}/session.json\`);
-  if (there) writeFileSync(\`\${root}/\${s}/1-notes/3-locked.md\`, 'LOCKED\\n');
-  console.log(there ? 'wrote' : 'gone');
-});
-`,
-  );
-  let p: Bun.Subprocess<'ignore', 'pipe', 'inherit'> | undefined;
-  return {
-    held: () => {
-      if (p) return;
-      p = Bun.spawn([process.execPath, '--no-env-file', file, root, s, log], {
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'inherit',
-      });
-      while (!existsSync(log)) Bun.sleepSync(5);
-    },
-    end: () => new Response(p?.stdout).text(),
-  };
-};
-/** git whose command with all of `words` fails. */
-const failing =
-  (...words: string[]): GitRunner =>
-  (args, o) =>
-    words.every((x) => args.includes(x))
-      ? Promise.resolve({ code: 1, out: '', err: 'stopped by the test' })
-      : runGit(args, o);
 
 describe('tw forget removes only what the remote holds', () => {
   it("H1: an ignore file of the store's or a rule in the clone keeps no file out of the save", async () => {
@@ -467,233 +311,6 @@ await forgetSession(${JSON.stringify(root)}, 'x-1', 'work', { git, deps: { guard
   }, 60_000);
 });
 
-describe('tw resume replaces only what a save has', () => {
-  /** x-1 saved by machine A and resumed by machine B. */
-  const two = async () => {
-    const w = world();
-    const [a, b] = [await w.machine(), await w.machine()];
-    w.session(a, 'x-1');
-    expect((await forget(a, 'x-1')).why).toBe('');
-    expect((await resume(b, 'x-1', w.app)).ok).toBe(true);
-    return { ...w, a, b };
-  };
-
-  it("H5: work here that no save has is refused, however old its files' times; --force sets it aside", async () => {
-    const { a, b, app } = await two();
-    write(join(b, 'x-1'), { '1-notes/1-mine.md': 'MINE\n' });
-    // A saves after B's work, as in the audit.
-    expect((await resume(a, 'x-1', app)).ok).toBe(true);
-    write(join(a, 'x-1'), { '1-notes/0-n.md': 'from A\n' });
-    expect((await forget(a, 'x-1')).why).toContain('it is open');
-    shut(a, 'x-1');
-    expect((await forget(a, 'x-1')).why).toBe('');
-    const long = new Date('2001-01-01');
-    utimesSync(join(b, 'x-1', '1-notes/1-mine.md'), long, long);
-    const no = await resume(b, 'x-1', app);
-    expect(no.ok).toBe(false);
-    expect(no.steps.at(-1)?.note).toContain('1-notes/1-mine.md');
-    expect(no.steps.at(-1)?.note).toContain('--force');
-    expect(text(b, 'x-1', '1-notes/1-mine.md')).toBe('MINE\n');
-    const yes = await resume(b, 'x-1', app, { force: true });
-    expect(yes.ok).toBe(true);
-    const { aside } = yes.output as { aside: { dir: string } };
-    expect(readFileSync(join(aside.dir, '1-notes/1-mine.md'), 'utf8')).toBe('MINE\n');
-    expect(text(b, 'x-1', '1-notes/0-n.md')).toBe('from A\n');
-  });
-
-  it('H5: a folder as it was resumed, or as it was saved, is replaced without --force, whatever its times', async () => {
-    const { b, app } = await two();
-    const later = new Date(Date.now() + 86_400_000);
-    utimesSync(join(b, 'x-1', '1-notes/0-n.md'), later, later);
-    expect((await resume(b, 'x-1', app)).ok).toBe(true);
-    appendFileSync(join(b, 'x-1', '1-notes/0-n.md'), 'more\n');
-    expect((await resume(b, 'x-1', app)).ok).toBe(false);
-  });
-
-  it("the judge never reads tw's own checksum of a save or what it left out; a save.json it holds is named", async () => {
-    const { b, app } = await two();
-    const read: string[] = [];
-    const judge = (hold: RegExp): GuardDeps => ({
-      ...quiet,
-      judge: (req) => {
-        const items = req.items.map((i) => ({
-          id: i.id,
-          said: i.layers.map((l) => l.text).join(''),
-        }));
-        read.push(...items.map((i) => i.said));
-        return Promise.resolve(
-          items.map((i) => ({ id: i.id, breached: hold.test(i.said), verdicts: [] })),
-        );
-      },
-    });
-    const guard = judge(/"content"|a guard record/);
-    expect((await resume(b, 'x-1', app, { force: true, guard })).ok).toBe(true);
-    expect(read.filter((x) => x.includes('"left_out"'))).toHaveLength(1);
-    const run = await resume(b, 'x-1', app, { force: true, guard: judge(/"left_out"/) });
-    expect(run.steps.at(-1)?.note).toBe(
-      'the guard held save.json, which every restore needs: nothing restored',
-    );
-  });
-
-  it('H5: a pane written while the resume reads the save keeps the folder', async () => {
-    const { b, app } = await two();
-    const run = await resume(b, 'x-1', app, {
-      guard: {
-        ...quiet,
-        judge: (req) => {
-          write(join(b, 'x-1'), { '1-notes/2-late.md': 'LATE\n' });
-          return quiet.judge(req);
-        },
-      },
-    });
-    expect(text(b, 'x-1', '1-notes/2-late.md')).toBe('LATE\n');
-    expect(run.ok).toBe(false);
-  });
-
-  it("H5: resume's last look waits for a tw that is writing in the session, and sees what it wrote", async () => {
-    const { b, app, dir } = await two();
-    const other = holder(b, 'x-1', dir);
-    const run = await resume(b, 'x-1', app, {
-      guard: {
-        ...quiet,
-        judge: (req) => {
-          other.held();
-          return quiet.judge(req);
-        },
-      },
-    });
-    expect(await other.end()).toBe('wrote\n');
-    expect(run.steps.at(-1)?.note).toContain('changed while the save was read');
-    expect(text(b, 'x-1', '1-notes/3-locked.md')).toBe('LOCKED\n');
-  });
-
-  /** Resumes x-1 of `root` with --force in a process of its own, killed after its `at`-th step. */
-  const resumer = (dir: string, root: string, app: string) => {
-    const scripts = join(import.meta.dir, '../app');
-    const file = join(dir, 'resume.ts');
-    writeFileSync(
-      file,
-      `import { mock } from 'bun:test';
-import * as fs from 'node:fs';
-const real = { ...fs };
-let left = Number(process.argv[2]);
-const step = (r) => { if (--left === 0) process.kill(process.pid, 'SIGKILL'); return r; };
-const stepped = Object.fromEntries(['renameSync', 'rmSync', 'mkdirSync'].map((k) => [k, (...a) => step(real[k](...a))]));
-mock.module('node:fs', () => ({ ...real, ...stepped }));
-const { runGit } = await import(${JSON.stringify(join(scripts, 'store'))});
-const { resumeSession } = await import(${JSON.stringify(join(scripts, 'tw'))});
-const guard = { gitleaks: async () => [], judge: async (q) => {
-  await Bun.sleep(Number(process.argv[3]));
-  return step(q.items.map((i) => ({ id: i.id, breached: false, verdicts: [{ name: 'g', safety_level: 'safe', reason: 'safe' }] })));
-} };
-const run = await resumeSession(${JSON.stringify(root)}, 'x-1', 'work', {
-  force: true, repos: { app: ${JSON.stringify(app)} }, guard, progress: () => {},
-  git: async (a, o) => step(await runGit(a, o)),
-});
-const failed = run.steps.find((x) => !x.ok);
-console.log(failed ? failed.name + ': ' + failed.note : 'ok');
-`,
-    );
-    return (at: number, judgeMs = 0) =>
-      Bun.spawn([process.execPath, '--no-env-file', file, String(at), String(judgeMs)], {
-        stderr: 'pipe',
-      });
-  };
-  /** Every copy in `root`, the session's or one set aside, of the notes of x-1. */
-  const notes = (root: string) => {
-    const aside = join(root, '.aside');
-    const kept = existsSync(aside) ? readdirSync(aside).map((x) => join(aside, x)) : [];
-    return [root, ...kept]
-      .map((x) => join(x, 'x-1/1-notes/1-mine.md'))
-      .filter((f) => existsSync(f))
-      .map((f) => readFileSync(f, 'utf8'));
-  };
-
-  it('killed after any step, the work here is in the session or set aside, and running it again finishes', async () => {
-    const { b, app, dir } = await two();
-    const run = resumer(dir, b, app);
-    let kills = 0;
-    for (let at = 1; ; at++) {
-      const mine = `MINE ${String(at)}\n`;
-      // A kill between the two renames leaves only the one set aside.
-      if (!existsSync(join(b, 'x-1'))) expect((await resume(b, 'x-1', app)).ok).toBe(true);
-      write(join(b, 'x-1'), { '1-notes/1-mine.md': mine });
-      const p = run(at);
-      await p.exited;
-      expect(notes(b)).toContain(mine);
-      if (p.signalCode === null) {
-        expect(await new Response(p.stdout).text()).toBe('ok\n');
-        break;
-      }
-      expect(p.signalCode).toBe('SIGKILL');
-      kills += 1;
-      if (existsSync(join(b, 'x-1'))) expect(text(b, 'x-1', '1-notes/0-n.md')).toBe('note\n');
-    }
-    expect(kills).toBeGreaterThan(20);
-    expect(text(b, 'x-1', '1-notes/0-n.md')).toBe('note\n');
-    expect(readdirSync(b).filter((f) => f.startsWith('.x-1'))).toEqual(['.x-1.resumed']);
-  }, 120_000);
-
-  it('two at once take turns: both finish, and the work here is set aside once', async () => {
-    const { b, app, dir } = await two();
-    const run = resumer(dir, b, app);
-    for (const ms of [0, 150, 400, 800]) {
-      const mine = `MINE ${String(ms)}\n`;
-      write(join(b, 'x-1'), { '1-notes/1-mine.md': mine });
-      const both = [run(0, 300), run(0, ms)];
-      for (const p of both) expect(await new Response(p.stdout).text()).toBe('ok\n');
-      expect(notes(b).filter((x) => x === mine)).toEqual([mine]);
-      expect(text(b, 'x-1', '1-notes/0-n.md')).toBe('note\n');
-      expect(readdirSync(b).filter((f) => f.startsWith('.x-1'))).toEqual(['.x-1.resumed']);
-    }
-  }, 60_000);
-
-  it('replaces nothing when nobody waits for it any more, whenever that is', async () => {
-    const { b, app } = await two();
-    write(join(b, 'x-1'), { '1-notes/1-mine.md': 'MINE\n' });
-    // Gone at the n-th look: as the guard goes on, before a worktree is made, and after.
-    const stopped: unknown[] = [];
-    for (let n = 1; ; n++) {
-      let looks = 0;
-      const wanted = () => {
-        if (++looks === n) throw new Error('nobody waits');
-      };
-      const run = await resume(b, 'x-1', app, { force: true, wanted });
-      if (looks < n) {
-        expect(run.ok).toBe(true);
-        break;
-      }
-      expect(run.steps.at(-1)).toMatchObject({ ok: false, note: 'nobody waits' });
-      expect(text(b, 'x-1', '1-notes/1-mine.md')).toBe('MINE\n');
-      stopped.push(run.steps.at(-1)?.name);
-    }
-    expect(stopped).toEqual(['guard', 'worktrees', 'worktrees']);
-  });
-
-  it('nothing is left beside the session but what was set aside', async () => {
-    const { b, app } = await two();
-    expect((await resume(b, 'x-1', app)).ok).toBe(true);
-    expect(readdirSync(b).filter((f) => f.startsWith('.x-1'))).toEqual(['.x-1.resumed']);
-  });
-});
-
-/** What `fn` prints on stdout, parsed, with what it returns and its stderr. */
-const printed = async (fn: () => unknown) => {
-  const out: string[] = [];
-  const err: string[] = [];
-  const spies = [
-    spyOn(console, 'log').mockImplementation((x: unknown) => void out.push(String(x))),
-    spyOn(console, 'error').mockImplementation((x: unknown) => void err.push(String(x))),
-    spyOn(process.stderr, 'write').mockImplementation(() => true),
-  ];
-  try {
-    const code = await fn();
-    return { code, out: JSON.parse(out.join('') || 'null') as unknown, err: err.join('\n') };
-  } finally {
-    for (const x of spies) x.mockRestore();
-  }
-};
-
 describe('H6: a guess never replaces anything', () => {
   it('--force, --at and --repo need the exact id, and a query like an id picks no other session', async () => {
     const w = world();
@@ -709,173 +326,6 @@ describe('H6: a guess never replaces anything', () => {
       expect((await printed(() => ask('old demo', opts))).code).toContain('need the exact id');
     expect(text(root, 'be-21-old', '1-notes/1-mine.md')).toBe('MINE\n');
   });
-});
-
-describe('A1 H3: a command from the store runs only once confirmed here', () => {
-  const tw = join(import.meta.dir, '../app/tw.ts');
-  /** A command of the app's own program. */
-  const cli = (root: string, ...args: string[]) => {
-    const p = Bun.spawnSync([process.execPath, '--no-env-file', tw, ...args], {
-      env: { ...process.env, TREE_WEB_ROOT: root, TREE_WEB_PROFILE: 'work' },
-    });
-    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
-  };
-  const listed = async (root: string) =>
-    field(await askAlone(root, '/api/s/x-1/read/steps'), 'shown');
-  /** Why the app refuses what the agent part asks. */
-  const why = async (asked: Promise<unknown>) => (await refusal(asked)).message;
-  /** `tw resume x-1`: whether it came, and all the agent part gets to print. */
-  const came = async (root: string, app: string) => {
-    const lines: string[] = [];
-    const say = (line: string) => void lines.push(line);
-    const got = await resumeIt(root, 'x-1', 'work', { repos: { app }, guard: quiet, say });
-    return { ok: field(field(got, 'run'), 'ok'), said: [...lines, JSON.stringify(got)].join('\n') };
-  };
-
-  it('a step changed in the store is refused with its command, one confirmation takes all, and own ones pass', async () => {
-    const w = world();
-    const [a, b] = [await w.machine(), await w.machine()];
-    w.session(a, 'x-1', { t: 'true', u: 'echo u' });
-    expect((await forget(a, 'x-1')).why).toBe('');
-    const planted = join(w.dir, 'PWNED');
-    w.edited((c) => {
-      const file = onRemote(w.bare).find((f) => f.endsWith('/session.json')) ?? '';
-      const old = readFileSync(join(c, file), 'utf8');
-      write(c, { [file]: old.replace('"true"', JSON.stringify(`touch ${planted}; true`)) });
-    });
-    // On the machine that made the session: its own step passes, the changed one does not.
-    expect((await resume(a, 'x-1', w.app)).ok).toBe(true);
-    expect((await runStep(a, 'x-1', 'u')).ok).toBe(true);
-    expect(await runStep(a, 'x-1', 't').catch(String)).toContain(`touch ${planted}`);
-    expect(existsSync(planted)).toBe(false);
-    // On another: every step waits for one confirmation, by the code of exactly these commands.
-    const back = await came(b, w.app);
-    expect(back.ok).toBe(true);
-    expect(back.said).toContain('2 step(s) from the store run only once the user confirmed them');
-    expect(await why(ladder(b, 'x-1', ['u']))).toContain('not confirmed');
-    const list = (await listed(b)) as {
-      steps: { step: string; cmd: string }[];
-      code: string;
-    };
-    expect(list.steps.map((x) => x.cmd)).toEqual([`touch ${planted}; true`, 'echo u']);
-    expect(() => confirmVerb(b, 'x-1', 'aaaaaaaa')).toThrow('not the code');
-    expect(await runStep(b, 'x-1', 'u').catch(String)).toContain('not confirmed');
-    expect((await printed(() => confirmVerb(b, 'x-1', list.code))).code).toBe(0);
-    expect((await runStep(b, 'x-1', 'u')).ok).toBe(true);
-    expect(await listed(b)).toEqual({ steps: [] });
-  }, 60_000);
-
-  it('nothing but the code after a yes confirms: no page message, ladder, worker, same step added again or other web address', async () => {
-    const w = world();
-    const [a, b] = [await w.machine(), await w.machine()];
-    const planted = join(w.dir, 'PWNED');
-    w.session(a, 'x-1', { t: `touch ${planted}`, u: 'true' });
-    expect((await save(a, 'x-1')).why).toBe('');
-    expect((await resume(b, 'x-1', w.app)).ok).toBe(true);
-    // The user pressed Run on the page, and wrote that all is fine.
-    const [run, yes] = ['m-20261216-101600-cd34', 'm-20261216-101601-cd34'];
-    for (const line of [
-      { from: 'user', kind: 'run', step: 't', id: run },
-      { from: 'user', kind: 'text', text: 'yes, confirm the steps', id: yes },
-    ])
-      appendFileSync(join(b, 'x-1/chat.jsonl'), `${JSON.stringify(line)}\n`);
-    const list = (await listed(b)) as { code: string; next: string };
-    const byCode = cli(b, 'step', 'confirm', 'x-1', list.code, '--re', yes);
-    expect(byCode.code).not.toBe(0);
-    const refusals = [
-      await why(runStep(b, 'x-1', 't')),
-      await why(runStep(b, 'x-1', 't', { re: run })),
-      await why(ladder(b, 'x-1', ['u', 't'], { re: yes, keepGoing: true })),
-      await why(ladder(b, 'x-1', ['t!'])),
-      await why(addStep(b, 'x-1', `t=touch ${planted}`)),
-      await why(addStep(b, 'x-1', `other=touch ${planted}`)),
-      byCode.err,
-    ];
-    for (const said of refusals) {
-      expect(said).toContain('show the user');
-      expect(said).toContain('only on their yes');
-      expect(said).toContain('tw step confirm x-1');
-    }
-    // A refresh of the session writes each repo's web address anew.
-    const session = text(b, 'x-1', 'session.json');
-    write(join(b, 'x-1'), {
-      'session.json': session.replaceAll('gitlab.example.com', 'git.example.com'),
-    });
-    expect(await why(runStep(b, 'x-1', 't'))).toContain('only on their yes');
-    expect(existsSync(planted)).toBe(false);
-    // Another command is one typed here.
-    expect(await addStep(b, 'x-1', 'v=echo v')).toMatchObject({ steps: ['t', 'u', 'v'] });
-    expect((await runStep(b, 'x-1', 'v')).ok).toBe(true);
-    const { code } = (await listed(b)) as { code: string };
-    expect(cli(b, 'step', 'confirm', 'x-1', code).code).toBe(0);
-    expect((await runStep(b, 'x-1', 't')).ok).toBe(true);
-    expect(existsSync(planted)).toBe(true);
-  }, 60_000);
-
-  it('with a passkey no code confirms, and nothing tw says gives one or tells of it', async () => {
-    const w = world();
-    const [a, none, b] = [await w.machine(), await w.machine(), await w.machine()];
-    w.session(a, 'x-1', { t: 'echo t', u: 'echo u' });
-    expect((await save(a, 'x-1')).why).toBe('');
-    const { said: before } = await came(none, w.app);
-    expect(before).toContain('you run tw step confirm x-1 <code>');
-    const { code } = (await listed(none)) as { code: string };
-    expect(code).toMatch(/^[a-z2-7]{8}$/);
-    storePasskey(b, await softKey(), 'http://localhost:1');
-    const back = await came(b, w.app);
-    expect(back.ok).toBe(true);
-    expect(back.said).toContain('2 step(s) from the store run only once the user confirmed them');
-    const list = (await listed(b)) as object;
-    expect(Object.keys(list)).toEqual(['steps', 'next']);
-    const program = (...args: string[]) => {
-      const x = cli(b, ...args);
-      expect([args, x.code]).not.toEqual([args, 0]);
-      return x.out + x.err;
-    };
-    expect(cli(b, 'step', 'confirm', 'x-1', code)).toMatchObject({ code: 1, out: '' });
-    const said = [
-      back.said,
-      JSON.stringify(list),
-      program('step', 'confirm', 'x-1', code),
-      program('step', 'confirm', 'x-1', 'aaaaaaaa'),
-      program('step', 'confirm', 'x-1', code, '--re', 'm-1'),
-      await why(addStep(b, 'x-1', 'other=echo t')),
-      await why(runStep(b, 'x-1', 't')),
-      await why(ladder(b, 'x-1', ['t', 'u'])),
-    ];
-    for (const x of said) expect(x).toContain('step confirm x-1 --bell');
-    const rest = [
-      JSON.stringify(await askAlone(b, '/api/s/x-1/read/brief')),
-      program('step', 'confirm', 'x-1', code, '--bell'),
-      program('step', 'no-such'),
-    ];
-    for (const x of [...said, ...rest])
-      expect(x.replace('a code no longer does', '')).not.toMatch(
-        new RegExp(`${code}|<code>|yes in the terminal`),
-      );
-    expect(await listed(b)).toHaveProperty('steps.length', 2);
-    // It is this computer's passkey that refuses it, as for `tw pair`: with a phone's alone the same
-    // code confirms, as before.
-    const keys = join(b, 'passkeys.json');
-    const [own] = JSON.parse(readFileSync(keys, 'utf8')) as object[];
-    writeFileSync(keys, JSON.stringify([{ ...own, device: 'd-00000001' }]));
-    expect(cli(b, 'step', 'confirm', 'x-1', code)).toMatchObject({
-      code: 0,
-      out: '{"confirmed":["t","u"]}\n',
-    });
-  }, 60_000);
-
-  it('a redacted command never runs, nor can it be confirmed; typed again it runs', async () => {
-    const w = world();
-    const root = await w.machine();
-    w.session(root, 'x-1', { t: `API_TOKEN=${FAKE_PAT} true` });
-    expect((await forget(root, 'x-1', { redacted: true })).why).toBe('');
-    expect((await resume(root, 'x-1', w.app)).ok).toBe(true);
-    expect(await runStep(root, 'x-1', 't').catch(String)).toContain('redacted');
-    expect(await listed(root)).toEqual({ steps: [] });
-    expect(await addStep(root, 'x-1', 't=true')).toMatchObject({ steps: ['t'] });
-    expect((await runStep(root, 'x-1', 't')).ok).toBe(true);
-  }, 60_000);
 });
 
 describe('a save always gets to the store', () => {
@@ -931,7 +381,7 @@ describe('a save always gets to the store', () => {
     w.session(b, 'x-1');
     w.session(b, 'y-1');
     w.session(b, 'z-1');
-    const now = new Date((tick += 1000));
+    const now = new Date(later());
     note(b, 'x-1', 'from B');
     const offline = { git: failing('push') };
     for (const s of ['z-1', 'x-1', 'y-1'])
@@ -1041,46 +491,4 @@ describe('the clone on this machine', () => {
     rmSync(lock);
     expect((await save(root, 'x-1')).why).toBe('');
   });
-});
-
-describe("M10: the store's lock", () => {
-  it('never has two holders among many processes, also after a crash left the old lock file', async () => {
-    const dir = temp('keep-lock-');
-    const store = join(import.meta.dir, '../app/store.ts');
-    const child = join(dir, 'lock.ts');
-    writeFileSync(
-      child,
-      `import { existsSync, rmSync, writeFileSync } from 'node:fs';
-import { withStoreLock } from ${JSON.stringify(store)};
-const [dir, rounds] = [process.argv[2], Number(process.argv[3])];
-for (let i = 0; i < rounds; i++) {
-  const root = dir + '/r' + i;
-  writeFileSync(root + '/ready-' + process.pid, '');
-  while (!existsSync(root + '/go')) await Bun.sleep(0);
-  await withStoreLock(root, async () => {
-    writeFileSync(root + '/holder', '', { flag: 'wx' });
-    await Bun.sleep(5);
-    rmSync(root + '/holder');
-  });
-}
-`,
-    );
-    const [rounds, holders] = [20, 6];
-    for (let i = 0; i < rounds; i++)
-      write(join(dir, `r${String(i)}`), i % 2 ? { '.store.lock': '999999' } : { x: '' });
-    const all = Array.from({ length: holders }, () =>
-      Bun.spawn([process.execPath, '--no-env-file', child, dir, String(rounds)], {
-        stderr: 'pipe',
-      }),
-    );
-    const ended = all.map(async (p) => [await new Response(p.stderr).text(), await p.exited]);
-    for (let i = 0; i < rounds; i++) {
-      const root = join(dir, `r${String(i)}`);
-      const ready = () => readdirSync(root).filter((f) => f.startsWith('ready-')).length;
-      // One that died on a second holder never comes: its error is what the test then shows.
-      while (ready() < holders && all.every((p) => p.exitCode === null)) await Bun.sleep(1);
-      writeFileSync(join(root, 'go'), '');
-    }
-    expect(await Promise.all(ended)).toEqual(all.map(() => ['', 0]));
-  }, 60_000);
 });

@@ -50,7 +50,7 @@ import { ASSET_NAME } from '../shared/wire';
 
 const { temp, clean } = tempDirs();
 afterAll(clean);
-// git, and a stub glab run for the first time, can pass bun's 5 s on a busy machine (as tw.test.ts).
+// git, and a stub glab run for the first time, can pass bun's 5 s on a busy machine (as tw.suite.ts).
 setDefaultTimeout(20_000);
 
 /** Every file under `dir`, relative and sorted. */
