@@ -14,7 +14,7 @@
     <!--
   A paired phone's own view, served by tw.ts at GET / on the LAN listener to a paired device
   (the host's page.html is never served there). It shows what waits on the user across the open
-  sessions, and nothing else: each approval with what it would post (its pinned copies, folded),
+  sessions, and each one's status line, as under the page's windows: each approval with what it would post (its pinned copies, folded),
   Approve (this phone's own passkey: Face ID or a fingerprint) and Decline, and each open ❓ with
   its options. phone.ts draws it; tw.ts bundles it at /phone.js. Every string from the server is set
   as text (an approval's detail too, shown as its plain markdown), but for the pinned copies' HTML:
@@ -340,6 +340,54 @@
         font-family: var(--mono);
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      /* ---- the status line of each session, as under the page's windows ---- */
+      .now {
+        display: grid;
+        gap: var(--s2);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .now[hidden] {
+        display: none;
+      }
+      .now > li {
+        padding: var(--s3) var(--s4);
+        border: 1px solid var(--line);
+        border-radius: var(--radius-sm);
+        background: var(--card);
+      }
+      .now-w {
+        font: 600 0.8125rem / 1.4 var(--mono);
+      }
+      /* Its height stays while nothing is known (offline, or just back from sleep). */
+      .now-t {
+        min-height: 1.5rem;
+        margin: var(--s1) 0 0;
+        color: var(--ink);
+        font-size: 0.9375rem;
+        overflow-wrap: anywhere;
+      }
+      .now > [data-state='working'] .now-w {
+        color: var(--accent);
+      }
+      .now > [data-state='idle'] .now-t {
+        color: var(--muted);
+      }
+      .now > [data-state='silent'] {
+        border-color: var(--amber-ln);
+        background: var(--amber-bg);
+      }
+      .now > [data-state='silent'] .now-w {
+        color: var(--amber);
+      }
+      .now > :is([data-state='turn'], [data-state='terminal']) {
+        border-color: var(--oxide-ln);
+        background: var(--oxide-bg);
+      }
+      .now > :is([data-state='turn'], [data-state='terminal']) .now-w {
+        color: var(--oxide);
       }
       .exp {
         margin-left: auto;
@@ -825,6 +873,7 @@
       <div id="view">
         <div class="skel" aria-label="Loading what waits on you"><i></i><i></i></div>
       </div>
+      <ol id="now" class="now" aria-label="What Claude does now" hidden></ol>
       <p id="where" class="where"></p>
     </main>
     <p id="live" class="sr" role="status"></p>

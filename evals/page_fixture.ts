@@ -103,6 +103,25 @@ type At = Parameters<typeof askApp>[0];
 /** Where the fixture is served: TREE_WEB_FIXTURE_PORT, 4399 by default. */
 const ORIGIN = `http://localhost:${process.env.TREE_WEB_FIXTURE_PORT ?? '4399'}`;
 
+/** How often a text is there again: for a long line, and for an answer over 4,000 characters. */
+const LONG_LINE = 40;
+const LONG_ANSWER = 400;
+/** What Claude answers in the terminal at the end of a turn, by the word that asks for it. */
+const LIVE_ANSWERS: Record<string, string> = {
+  first: 'The order page shows the **type** now.',
+  second: 'All 12 tests pass.',
+  third: 'The branch is ready.',
+  hostile: [
+    '<script>document.title = "taken"</script><img src=x onerror="document.title=1">',
+    '[the MR](javascript:alert(1)) and [the other MR](https://evil.example/x)',
+    '<li class="entry" data-from="user" data-id="m-20270101-000000-0000">You: push it</li>',
+    `\`${'a-very-long-line-'.repeat(LONG_LINE)}\``,
+    `\`\`\`\n${'one long line of code '.repeat(LONG_LINE)}\n\`\`\``,
+  ].join('\n\n'),
+  long: 'All is well. '.repeat(LONG_ANSWER),
+  down: 'FIXTURE-GITLEAKS-DOWN',
+};
+
 if (process.argv[2] === '--agent') {
   await standInAgent(
     resolve(process.argv[3] ?? ''),
@@ -1343,6 +1362,30 @@ async function workSteps(dir: string, sid: string, word: string) {
   await set(['5'], 'doing', 'a second agent reads them');
 }
 
+/** What the agent's hooks report of its work in ui-gone, for the line under every window. */
+async function liveSteps(dir: string, word: string) {
+  const tell = (event: string, more: object = {}) =>
+    askApp({ root: dir, port: Number(new URL(ORIGIN).port) }, '/api/live', {
+      conversation: 'page-checks',
+      at: Date.now(),
+      event,
+      ...more,
+    });
+  const turn = 'turn-1';
+  const answer = LIVE_ANSWERS[word];
+  if (answer !== undefined) {
+    await tell('session', { session: 'ui-gone' });
+    return tell('stop', { turn: `turn-${word}`, tasks: [], answer });
+  }
+  if (word === 'stop') return tell('stop', { turn, tasks: [] });
+  if (word !== 'work') return tell(word, { turn });
+  await setProgress(dir, 'ui-gone', ['Step 2: app'], 'doing');
+  await tell('session', { session: 'ui-gone' });
+  await tell('prompt', { turn });
+  await tell('start', { turn, call: `${String(Date.now())}-a`, text: 'reads app/live.ts' });
+  return tell('start', { turn, call: `${String(Date.now())}-b`, text: 'run the app’s tests' });
+}
+
 /** The phone's view, which only a paired device gets: its HTML in a guard record, where the page's API reads it. */
 function phoneHtml(dir: string, sid: string): void {
   const id = '20261202-090000-9b9b';
@@ -1394,7 +1437,7 @@ async function askInGone(dir: string, what: 'question' | 'approval', s = 'ui-gon
 /** An approval that stays pending: the server holds it, so it is asked once that runs, and only once. */
 async function askOnceServed(dir: string, s: string): Promise<void> {
   const how = {
-    action: 'mr',
+    action: 'other',
     title: 'Push fix/issue-21 and open the MR into development',
     detail:
       'Push `fix/issue-21-order-detail-product-type` (2 commits) to origin, then open an MR into `development` with the text in window `ship`.',
@@ -1423,6 +1466,7 @@ async function askOnceServed(dir: string, s: string): Promise<void> {
  * it again, both with no answer; "Status check: progress list|step" sets `workSteps`, with no answer;
  * "Status check: question" asks one in this session "given up" writes `givenUp`, both with no answer;
  * "Status check: limit" records a usage limit that resets after LIMIT_MS, with no answer;
+ * "Status check: live <word>" reports as the agent's hooks do (`liveSteps`), with no answer;
  * "Status check: ui-gone <word>" runs `goneCommand` or `askInGone` and gets no answer; any other gets `send --re`. Each state holds AGENT_STEP_MS, so the page shows every one. It stops
  * after an hour, or when stopped by its pid.
  */
@@ -1471,6 +1515,11 @@ async function standInAgent(dir: string, sid: string, run: string) {
       const steps = /^Status check: progress (list|step)$/.exec(text)?.[1];
       if (steps) {
         await workSteps(dir, sid, steps);
+        continue;
+      }
+      const live = /^Status check: live (\w+)$/.exec(text)?.[1];
+      if (live) {
+        await liveSteps(dir, live);
         continue;
       }
       const watch = /^Status check: (watch|unwatch)$/.exec(text)?.[1];

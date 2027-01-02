@@ -158,7 +158,7 @@
         margin: 0;
         height: 100dvh;
         display: grid;
-        grid-template-rows: auto minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr) auto;
         background: var(--bg);
         color: var(--body);
         font-family: var(--sans);
@@ -2014,11 +2014,11 @@
         list-style: none;
         transition: background-color 120ms ease;
       }
-      .pin > summary::-webkit-details-marker {
+      :is(.pin, .copied, .line-fold) > summary::-webkit-details-marker {
         display: none;
       }
       /* The chevron: right when closed, down when open. */
-      .pin > summary::before {
+      :is(.pin, .copied, .line-fold) > summary::before {
         content: '';
         grid-row: 1 / span 2;
         width: 0.4rem;
@@ -2029,8 +2029,22 @@
         transform: rotate(-45deg);
         transition: transform var(--dur-press) var(--ease-out);
       }
-      .pin[open] > summary::before {
+      :is(.pin, .copied, .line-fold)[open] > summary::before {
         transform: rotate(45deg);
+      }
+      /* This one opens upward. */
+      .line-fold:not([open]) > summary::before {
+        transform: rotate(-135deg);
+      }
+      :is(.copied, .line-fold) > summary {
+        cursor: pointer;
+        list-style: none;
+      }
+      .copied > summary::before {
+        align-self: center;
+      }
+      .line-fold > summary::before {
+        display: block;
       }
       .pin[open] > summary {
         border-bottom: 1px solid var(--line);
@@ -2070,7 +2084,7 @@
       }
       @media (prefers-reduced-motion: reduce) {
         .pin > summary,
-        .pin > summary::before {
+        :is(.pin, .copied, .line-fold) > summary::before {
           transition: none;
         }
       }
@@ -2512,7 +2526,8 @@
       }
       /* Exactly the composer's width (a wider strip would need overflow: hidden, which clips the run
    buttons' tooltips), so the dashes move by background-position: a 2 px strip, cheap to paint. */
-      .composer[data-guarding]::before {
+      .composer[data-guarding]::before,
+      .line[data-state='working']::before {
         content: '';
         position: absolute;
         inset: 0 0 auto;
@@ -2538,6 +2553,144 @@
       .chat-toggle {
         grid-area: toggle;
         display: none;
+      }
+
+      /* ---------------------------------------------------------------- status line */
+      /* One line under everything, in every window: whose turn it is. */
+      .line {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        min-width: 0;
+        height: 1.75rem;
+        padding: 0 var(--s4);
+        border-top: 1px solid var(--line-firm);
+        background: var(--surface);
+        color: var(--muted);
+        font: var(--t-xs) / 1.5 var(--mono);
+        white-space: nowrap;
+      }
+      .line-word,
+      .line-time,
+      .line-more {
+        flex: none;
+      }
+      .line-word {
+        font-weight: 600;
+      }
+      .line-step,
+      .line-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .line-step {
+        flex: 0 1 auto;
+        max-width: 30%;
+      }
+      .line-step,
+      .line-time,
+      .line-more {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .line[data-state='working'],
+      .line[data-state='silent'] {
+        color: var(--ink);
+      }
+      .line[data-state='working'] .line-word {
+        color: var(--accent);
+      }
+      .line[data-state='silent'] {
+        background: var(--amber-bg);
+      }
+      .line[data-state='silent'] .line-word {
+        color: var(--amber);
+      }
+      .line[data-state='turn'],
+      .line[data-state='terminal'] {
+        background: var(--oxide-bg);
+        color: var(--ink);
+      }
+      .line[data-state='turn'] .line-word,
+      .line[data-state='terminal'] .line-word {
+        color: var(--oxide);
+      }
+      .line-go {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font: inherit;
+      }
+      /* The whole line takes the click, and shows the focus. */
+      .line-go::after,
+      .line-fold > summary::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+      }
+      .line-go:focus-visible,
+      .line-fold > summary:focus-visible {
+        outline: none;
+      }
+      .line-go:focus-visible::after,
+      .line-fold > summary:focus-visible::after {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+      }
+      .line-hint {
+        color: var(--muted);
+      }
+      /* What runs and what ended, unfolded upward over the work area. */
+      .line-fold {
+        margin-left: auto;
+      }
+      .line-list {
+        position: absolute;
+        z-index: 3;
+        bottom: 100%;
+        left: 0;
+        width: min(100%, 46rem);
+        max-height: 50dvh;
+        overflow-y: auto;
+        padding: var(--s3) var(--s4);
+        border: 1px solid var(--line-firm);
+        border-width: 1px 1px 0 0;
+        background: var(--surface);
+        color: var(--body);
+        white-space: normal;
+        overscroll-behavior: contain;
+      }
+      .line-list :is(p, h2, ul) {
+        margin: 0 0 var(--s2);
+        padding: 0;
+        font: inherit;
+      }
+      .line-list h2 {
+        color: var(--muted);
+      }
+      .line-list ul {
+        list-style: none;
+      }
+      .line-list ul:last-child {
+        margin-bottom: 0;
+      }
+      .line-list li {
+        display: flex;
+        gap: var(--s3);
+        padding: 2px 0;
+        color: var(--ink);
+      }
+      .line-list li > span {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .line-list time {
+        flex: none;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
       }
 
       /* ---------------------------------------------------------------- popovers */
@@ -3851,7 +4004,10 @@
         }
         .sbar .keys-btn,
         .seg-long,
-        .ch-sum-long {
+        .ch-sum-long,
+        .line-hint,
+        .line-step,
+        .line-more {
           display: none;
         }
       }
@@ -4201,7 +4357,8 @@
         .pane-h[data-busy]::after,
         .card[data-busy]::after,
         .mstat[data-busy]::after,
-        .composer[data-guarding]::before {
+        .composer[data-guarding]::before,
+        .line[data-state='working']::before {
           animation: none;
         }
         /* The guard's check fades in; its clock still counts (text, not motion). */
@@ -4523,6 +4680,21 @@
         </form>
       </aside>
     </main>
+
+    <footer id="line" class="line" aria-label="Whose turn it is" hidden>
+      <span class="line-word"></span>
+      <span class="line-step"></span>
+      <span id="line-text" class="line-text"></span>
+      <button id="line-go" class="line-text line-go" type="button" hidden></button>
+      <span id="line-hint" class="line-hint" hidden>click opens it</span>
+      <span class="line-time"></span>
+      <span class="line-more"></span>
+      <details id="line-fold" class="line-fold" hidden>
+        <summary><span class="sr">What runs and what ended</span></summary>
+        <div id="line-list" class="line-list"></div>
+      </details>
+    </footer>
+    <span id="line-live" class="sr" role="status"></span>
 
     <div id="tip" class="tip" popover="manual" role="tooltip"></div>
 

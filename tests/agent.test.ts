@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from 'bu
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -16,12 +17,14 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 import { agentDoor, agentKey, newLink } from '../app/access';
 import { AppError, askApp } from './door.suite';
+import { LINE, lineOf } from '../app/live';
 import { newSecret, signRequest } from '../shared/contract';
 import { bringSteps, toConfirm } from '../app/steps';
 import {
   AGENT_ACT,
   AGENT_ASK,
   AGENT_FOLLOW,
+  AGENT_LIVE,
   AGENT_READ,
   AGENT_RUN,
   MAY,
@@ -31,6 +34,7 @@ import {
   loadDevices,
   loadSession,
   putAsset,
+  revokeDevice,
   type AskResult,
   type TreeWebServer,
 } from '../app/tw';
@@ -38,7 +42,7 @@ import { field } from '../shared/narrow';
 import { ask } from './door.suite';
 import { softKey } from './softkey';
 import { stubbed } from './stubbed';
-import { asCard, browser, pageTokenOf } from './testkit';
+import { FAKE_PAT, asCard, browser, pageTokenOf } from './testkit';
 
 setDefaultTimeout(20_000);
 const HOST = 'localhost';
@@ -209,6 +213,7 @@ const ROUTES: Row[] = [
   },
   { cond: "what === 'windows' && n === 1", name: R.WINDOWS, path: s('windows'), ...PAGE_ONLY },
   { cond: "what === 'w' && n === WHAT_A_B", name: R.PANE, path: s('w/bad/bad'), ...PAGE_ONLY },
+  { cond: "what === 'live' && n === 1", name: R.LIVE, path: s('live'), ...PAGE_ONLY },
   { cond: "what === 'pending' && n === 1", name: R.PENDING, path: s('pending'), ...BELL },
   {
     cond: "what === 'pending' && n === 2 && a === 'preview'",
@@ -306,6 +311,10 @@ const ROUTES: Row[] = [
   {
     cond: "seg.length === 2 && seg[1] === 'follow'",
     ...{ name: AGENT_FOLLOW, path: '/api/follow', body: { bad: 1 }, ...AGENT_ONLY },
+  },
+  {
+    cond: "seg.length === 2 && seg[1] === 'live'",
+    ...{ name: AGENT_LIVE, path: '/api/live', body: { bad: 1 }, ...AGENT_ONLY },
   },
   { cond: EVENT, name: P.TEXT, path: s('event'), body: { kind: 'text' }, ...PAGE_ONLY },
   { cond: EVENT, name: P.RUN, path: s('event'), body: { kind: 'run' }, ...PAGE_ONLY },
@@ -434,6 +443,174 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
     await page('/api/phone/pair/cancel', {});
   });
 
+  describe('the status line on a paired phone', () => {
+    const SAID = 'an answer for the page alone';
+    const PAGE_LISTS = ['"runs"', '"ends"', '"answers"', SAID];
+    interface Line extends Omit<Parameters<typeof lineOf>[0], 'bell'> {
+      id: string;
+      pending: number;
+    }
+    const onPhone = (path: string, as = cookie) =>
+      fetch(lan + path, { headers: { Cookie: as }, tls: { rejectUnauthorized: false } });
+    /** Opens an event stream: `until` gives all it got by the time `last` came, or it ended. */
+    const listen = async (res: Response) => {
+      expect(res.status).toBe(200);
+      if (!res.body) throw new Error('no event stream');
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let all = (await reader.read()).value ?? '';
+      const heard = async (last: string | null) => {
+        while (last === null || !all.includes(last)) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          all += value;
+        }
+        return all;
+      };
+      return { heard, end: () => reader.cancel() };
+    };
+    /** The `live` events for `s` in what a stream got. */
+    const linesIn = (all: string, s: string) =>
+      [...all.matchAll(/^event: live\ndata: (.*)$/gm)]
+        .map((m) => JSON.parse(m[1] ?? '') as Partial<Line> & { s: string })
+        .filter((x) => x.s === s);
+    const tell = async (body: object, conversation = 'c1') => {
+      const sent = { conversation, at: Date.now(), ...body };
+      expect((await agent('/api/live', sent)).status).toBe(200);
+    };
+    const begin = (call: string, text: string) =>
+      tell({ event: 'start', turn: `t-${call}`, call, text });
+    const phoneHas = async (s: string) => {
+      const all = (await (await onPhone('/api/sessions')).json()) as Line[];
+      const found = all.find((x) => x.id === s);
+      if (!found) throw new Error(`the phone has no ${s}`);
+      return found;
+    };
+    /** What the phone's line for `s` says, and the page's: both from what each one gets. */
+    const both = async (s: string) => {
+      const now = Date.now();
+      const { live = null, run, pending } = await phoneHas(s);
+      const pages = (await json(await page(`/api/s/${s}/live`))).live as Line['live'];
+      const { count } = (await json(await page(`/api/s/${s}/pending`))) as { count: number };
+      return [
+        lineOf({ live, bell: pending, ...(run && { run }) }, now),
+        lineOf({ live: pages, bell: count }, now),
+      ] as const;
+    };
+
+    beforeAll(async () => {
+      cookie ||= await pairPhone();
+      await tell({ event: 'session', session: S });
+    });
+
+    it('a session of which nothing was reported says on it what the page says', async () => {
+      const [phones, pages] = await both('x-2');
+      expect(phones).toEqual(pages);
+      expect(phones).toEqual({ state: LINE.IDLE, text: 'nothing reported yet' });
+    });
+
+    it('a step of `tw run` shows on it as on the page, from its start to its end', async () => {
+      const id = '20270102-090000-ab12';
+      const record = { id, chain: 'run', input: { step: 'types' }, steps: [], output: null };
+      const started = new Date().toISOString();
+      const put = (more: object) => {
+        const file = join(root, 'x-2', 'runs', `${id}.json`);
+        mkdirSync(join(root, 'x-2', 'runs'), { recursive: true });
+        writeFileSync(file, JSON.stringify({ ...record, started, pid: process.pid, ...more }));
+      };
+      const phones = await listen(await onPhone('/events'));
+      put({ ok: false, state: 'running' });
+      const run = { text: 'step types', at: Date.parse(started), count: 1 };
+      expect(linesIn(await phones.heard('step types'), 'x-2').at(-1)).toEqual({ s: 'x-2', run });
+      expect((await phoneHas('x-2')).run).toEqual(run);
+      put({ ok: true, state: 'done' });
+      await phones.heard('event: live\ndata: {"s":"x-2"}');
+      expect(await phoneHas('x-2')).not.toHaveProperty('run');
+      await phones.end();
+    });
+
+    it('a phone that opens gets each session’s own line, as the page has it', async () => {
+      await begin('a', 'run the app’s tests');
+      await tell({ event: 'session', session: 'x-2' }, 'c2');
+      await tell({ event: 'start', turn: 't1', call: 'a', text: 'build the docs' }, 'c2');
+      for (const [s, text] of [
+        [S, 'run the app’s tests'],
+        ['x-2', 'build the docs'],
+      ] as const) {
+        const [phones, pages] = await both(s);
+        expect(phones).toEqual(pages);
+        expect(phones).toMatchObject({
+          state: LINE.WORKING,
+          text,
+          since: expect.any(Number) as number,
+        });
+      }
+    });
+
+    it('its open stream has the next call, and neither Claude’s answer nor the lists of what runs and ended, which the page’s has', async () => {
+      const phones = await listen(await onPhone('/events'));
+      const pages = await listen(await page('/events'));
+      await begin('b', 'reads the order code');
+      await tell({ event: 'stop', turn: 't-b', tasks: [], answer: SAID });
+      const onPage = await pages.heard(SAID);
+      for (const has of PAGE_LISTS) expect(onPage).toContain(has);
+      // The bell's own event comes last, and a phone gets that one.
+      const file = join(root, S, 'session.json');
+      writeFileSync(file, `${readFileSync(file, 'utf8')}\n`);
+      const got = await phones.heard(`${S}/session.json`);
+      const lines = linesIn(got, S);
+      expect(lines[0]?.live).toMatchObject({ text: 'reads the order code', open: true });
+      expect(lines.at(-1)?.live).toMatchObject({ open: false, end: { how: 'finished' } });
+      const loaded = await (await onPhone('/api/sessions')).text();
+      for (const no of PAGE_LISTS)
+        expect([got.includes(no), loaded.includes(no)]).toEqual([false, false]);
+      await Promise.all([phones.end(), pages.end()]);
+    });
+
+    it('a permission asked for in the terminal says so, and what waits in the bell says how many', async () => {
+      await begin('c', 'push the branch');
+      await tell({ event: 'permission', turn: 't-c' });
+      const [asks, pagesAsks] = await both(S);
+      expect(asks).toEqual(pagesAsks);
+      expect(asks).toMatchObject({ state: LINE.TERMINAL, text: 'asked for permission there' });
+
+      let asked = '';
+      const spec = { origin, title: 'Push', action: 'other', detail: 'x' };
+      const done = ask(root, 'x-2', spec, (id) => (asked = id));
+      while (!asked) await Bun.sleep(20);
+      const [turn, pagesTurn] = await both('x-2');
+      expect(turn).toEqual(pagesTurn);
+      expect(turn).toEqual({ state: LINE.TURN, text: '1 thing in the bell' });
+      expect((await json(await onPhone(`/api/s/x-2/asks/${asked}`))).state).toBe('pending');
+      await page(`/api/s/x-2/asks/${asked}/answer`, { answer: 'decline' });
+      await done;
+    });
+
+    it('a secret in a sentence is cut out for it too', async () => {
+      const phones = await listen(await onPhone('/events'));
+      await begin('d', `log in with ${FAKE_PAT} now`);
+      const got = await phones.heard('log in with');
+      const loaded = await (await onPhone('/api/sessions')).text();
+      for (const text of [got, loaded]) {
+        expect(text).toMatch(/log in with \[REDACTED:[\w-]+\] now/);
+        expect(text).not.toContain(FAKE_PAT);
+      }
+      await phones.end();
+    });
+
+    it('a revoked phone hears no line any more, also on the stream it has open', async () => {
+      const second = await pairPhone();
+      const phones = await listen(await onPhone('/events', second));
+      const first = await listen(await onPhone('/events'));
+      const id = loadDevices(root).at(-1)?.id ?? '';
+      expect(revokeDevice(root, id)).not.toBeNull();
+      await begin('e', 'after the revoke');
+      expect(await phones.heard(null)).not.toContain('event: live');
+      expect(await first.heard('after the revoke')).toContain('event: live');
+      expect((await onPhone('/api/sessions', second)).status).toBe(401);
+      await first.end();
+    });
+  });
+
   it('a new route, read or action that is not in the table fails here', () => {
     const code = readFileSync(join(import.meta.dir, '../app/tw.ts'), 'utf8');
     const from = code.indexOf('  const openRoute = async');
@@ -459,6 +636,7 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
           ...Object.values(AGENT_RUN),
           ...Object.values(AGENT_ASK),
           AGENT_FOLLOW,
+          AGENT_LIVE,
         ]),
       ].sort(),
     );
@@ -470,6 +648,7 @@ describe('every route, for the page, a paired phone, the agent part and anyone e
     const its: string[] = [
       ...[AGENT_ACT, AGENT_RUN].flatMap((x) => Object.values(x)),
       AGENT_FOLLOW,
+      AGENT_LIVE,
     ];
     const read = Object.values(reads)
       .flat()
@@ -806,7 +985,7 @@ describe('what the agent part gets', () => {
   });
 
   it('the server checks the version of each request too', async () => {
-    for (const contract of ['', '1.2', '2.0', 'x']) {
+    for (const contract of ['', '1.3', '2.0', 'x']) {
       const headers = signedFor('/api/store', { contract });
       const res = await fetch(`${origin}/api/store`, { headers });
       expect([contract, res.status, (await json(res)).code]).toEqual([contract, 426, 'contract']);

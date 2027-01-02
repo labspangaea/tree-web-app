@@ -980,7 +980,7 @@ async (page) => {
         };
       });
       return {
-        passed: /^Approval · Merge request/.test(d.where) && flash && !r.open && r.inCard && r.inView,
+        passed: /^Approval · Other action/.test(d.where) && flash && !r.open && r.inCard && r.inView,
         evidence: JSON.stringify({ where: d.where, flash, ...r }),
       };
     },
@@ -3652,7 +3652,7 @@ async (page) => {
       });
       return {
         passed:
-          /Merge request/.test(r.head ?? '') &&
+          /Other action/.test(r.head ?? '') &&
           /expires in/.test(r.head ?? '') &&
           /Push fix\/issue-21/.test(r.text ?? '') &&
           /2 commits/.test(r.text ?? '') &&
@@ -6039,6 +6039,622 @@ async (page) => {
     },
   );
 
+  // The status line under every window; ui-gone, whose bell these checks can fill and empty.
+  const inGone = (word) =>
+    page.evaluate(
+      ([x, text]) =>
+        pageFetch(`/api/s/${x}/event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'text', text }),
+        }).then((r) => r.status),
+      [s, `Status check: ui-gone ${word}`],
+    );
+  const lineNow = () =>
+    page.evaluate(() => {
+      const el = document.querySelector('#line');
+      if (!el || el.hidden) return null;
+      const box = el.getBoundingClientRect();
+      const text = (sel) => {
+        const x = [...el.querySelectorAll(sel)].find((y) => y.getClientRects().length);
+        return x?.textContent ?? '';
+      };
+      return {
+        state: el.dataset.state,
+        word: text('.line-word'),
+        text: text('.line-text'),
+        time: text('.line-time'),
+        more: text('.line-more'),
+        step: text('.line-step'),
+        button: document.querySelectorAll('#line button:not([hidden])').length,
+        said: document.querySelector('#line-live')?.textContent ?? null,
+        below: box.top >= document.querySelector('.work').getBoundingClientRect().bottom - 1,
+        inView: box.bottom <= innerHeight + 0.5 && box.left >= 0 && box.right <= innerWidth,
+        cut: document.documentElement.scrollWidth > innerWidth,
+      };
+    });
+  const lineUntil = (fits, ms) => until(async () => {
+    const x = await lineNow();
+    return { ok: !!x && fits(x), ...x };
+  }, ms);
+  /** Answers all that waits in ui-gone, as a click on Decide does. */
+  const answerGone = () =>
+    page.evaluate(async () => {
+      const { items } = await (await pageFetch('/api/s/ui-gone/pending', { cache: 'no-store' })).json();
+      for (const { kind, pane, q, options } of items)
+        if (kind === 'decision')
+          await pageFetch('/api/s/ui-gone/event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'decision', pane, q, option: options[0].id }),
+          });
+    });
+
+  await check(
+    'The line under every window says YOUR TURN while the bell counts something, with how many, and IDLE once it is empty; a click opens the bell, and so does Enter, after which the focus is back on it; it keeps the same button while the count changes; at 1440 and 390 px it is whole, below the work area',
+    async () => {
+      const r = { windows: {} };
+      try {
+        await inGone('open');
+        await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+        await page.goto(`${base}/?s=ui-gone`);
+        const first = await lineUntil((x) => x.state !== '');
+        const count = Number(/^\d+/.exec(first.text)?.[0] ?? 0) + 1;
+        await inGone('question');
+        r.turn = await lineUntil((x) => x.text === `${count} thing${count > 1 ? 's' : ''} in the bell`);
+        r.bell = await bellNow();
+        for (const tab of await page.locator('#tabs .tab').all()) {
+          await tab.click();
+          r.windows[await tab.locator('.tab-name').textContent()] = (await lineNow())?.state ?? null;
+        }
+        await page.locator('#line button').click();
+        r.clicked = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        await page.keyboard.press('Enter');
+        r.entered = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        r.focus = await page.evaluate(() => !!document.activeElement?.closest('#line'));
+        await inGone('question');
+        r.more = await lineUntil((x) => x.text === `${count + 1} things in the bell`);
+        r.kept = await page.evaluate(() => !!document.activeElement?.closest('#line'));
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.waitForTimeout(300);
+        r.narrow = await lineNow();
+        await shot('line-your-turn-narrow');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await shot('line-your-turn');
+        await answerGone();
+        r.idle = await lineUntil((x) => x.state === 'idle');
+      } finally {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await inGone('close');
+        await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+      }
+      const whole = (x) => x.below && x.inView && !x.cut;
+      return {
+        passed:
+          r.turn.ok &&
+          r.turn.word === '! YOUR TURN' &&
+          r.bell.label === r.turn.text.replace(/ .*/, ' waiting on you') &&
+          whole(r.turn) &&
+          Object.keys(r.windows).length > 2 &&
+          Object.values(r.windows).every((x) => x === 'turn') &&
+          r.clicked === 1 &&
+          r.entered === 1 &&
+          r.focus &&
+          r.more.ok &&
+          r.kept &&
+          r.narrow.state === 'turn' &&
+          whole(r.narrow) &&
+          r.idle.ok &&
+          r.idle.word === '= IDLE' &&
+          r.idle.text === 'nothing reported yet' &&
+          r.idle.button === 0,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
+  await check(
+    'The line says what Claude does as its hooks report it: WORKING with the step in progress, what runs, for how long and how many, the same after a reload; TERMINAL with how long ago it asked; SILENT with the last thing seen once 5 minutes bring no sign; IDLE once it has finished. Its edge marches only while it works, and not under reduced motion; a screen reader hears a change of state and not the clock; at 390 px it keeps the state, what runs and the time',
+    async () => {
+      const r = {};
+      const tell = (word) =>
+        page.evaluate(
+          ([x, text]) =>
+            pageFetch(`/api/s/${x}/event`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ kind: 'text', text }),
+            }).then((y) => y.status),
+          [s, `Status check: live ${word}`],
+        );
+      const edge = () =>
+        page.evaluate(() => {
+          const { content, animationName } = getComputedStyle(document.querySelector('#line'), '::before');
+          return content === 'none' ? 'none' : animationName;
+        });
+      const isState = (state) => (x) => x.state === state;
+      try {
+        await inGone('open');
+        await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+        await page.goto(`${base}/?s=ui-gone`);
+        await lineUntil((x) => x.state !== '');
+        await answerGone();
+        r.before = await lineUntil(isState('idle'));
+        await tell('work');
+        r.work = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text) && x.step !== '');
+        r.edge = await edge();
+        await shot('line-working');
+        r.spoken = await page.evaluate(async () => {
+          let n = 0;
+          const o = new MutationObserver((list) => (n += list.length));
+          o.observe(document.querySelector('#line-live'), { childList: true, characterData: true, subtree: true });
+          await new Promise((done) => setTimeout(done, 2500));
+          o.disconnect();
+          return n;
+        });
+        await page.reload();
+        r.again = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        r.still = await edge();
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.waitForTimeout(300);
+        r.narrow = await lineNow();
+        await shot('line-working-narrow');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await tell('permission');
+        r.asked = await lineUntil(isState('terminal'));
+        await shot('line-terminal');
+        await tell('batch');
+        await lineUntil(isState('working'));
+        await tell('work');
+        await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        // The page's clock goes 6 minutes on.
+        await page.evaluate(() => {
+          const now = Date.now.bind(Date);
+          Date.now = () => now() + 6 * 60000;
+        });
+        r.silent = await lineUntil(isState('silent'));
+        r.silentEdge = await edge();
+        await shot('line-silent');
+        await page.reload();
+        await lineUntil(isState('working'));
+        await tell('stop');
+        r.done = await lineUntil(isState('idle'));
+        await shot('line-idle');
+      } finally {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await inGone('close');
+        await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+      }
+      const whole = (x) => x.below && x.inView && !x.cut;
+      const works = (x) =>
+        x.word === '> WORKING' && x.text === 'run the app’s tests' && /^\d+:\d\d$/.test(x.time) && whole(x);
+      return {
+        passed:
+          r.before.ok &&
+          works(r.work) &&
+          r.work.step === 'Step 2: app' &&
+          r.work.more === '2 runs' &&
+          r.work.button === 0 &&
+          r.work.said === 'Working' &&
+          r.spoken === 0 &&
+          r.edge === 'march-bg' &&
+          r.still === 'none' &&
+          works(r.again) &&
+          r.again.said === '' &&
+          works(r.narrow) &&
+          r.narrow.step === '' &&
+          r.narrow.more === '' &&
+          r.asked.word === '! TERMINAL' &&
+          r.asked.text === 'asked for permission there' &&
+          /^\d+:\d\d ago$/.test(r.asked.time) &&
+          r.asked.said === 'Terminal: asked for permission there' &&
+          r.silent.word === '? SILENT' &&
+          /^no sign for 6 min, last: run the app’s tests$/.test(r.silent.text) &&
+          r.silentEdge === 'none' &&
+          r.done.word === '= IDLE' &&
+          r.done.text === 'finished just now' &&
+          r.done.said === 'Idle: finished',
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
+  const tellLive = (word) =>
+    page.evaluate(
+      ([x, text]) =>
+        pageFetch(`/api/s/${x}/event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'text', text }),
+        }).then((r) => r.status),
+      [s, `Status check: live ${word}`],
+    );
+  /** ui-gone open, its bell empty. */
+  const goneOpen = async () => {
+    await inGone('open');
+    await until(async () => ({ ok: (await openSessions()).includes('ui-gone') }));
+    await page.goto(`${base}/?s=ui-gone`);
+    await lineUntil((x) => x.state !== '');
+    await answerGone();
+    await lineUntil((x) => x.state !== 'turn');
+  };
+  const goneClosed = async () => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await inGone('close');
+    await until(async () => ({ ok: !(await openSessions()).includes('ui-gone') }), 12000);
+  };
+
+  /** A path of the server, read as this page reads it. */
+  const readAt = (path) => page.evaluate(async (at) => (await pageFetch(at, { cache: 'no-store' })).text(), path);
+  /** As a paired device gets it (tw.ts `bellSessions`, `phoneLine`), without what only the page may see. */
+  const phoneLine = async (id) => {
+    const { live } = JSON.parse(await readAt(`/api/s/${id}/live`));
+    if (!live) return {};
+    const { runs, ends, ...line } = live;
+    return { live: line };
+  };
+  /**
+   * The phone's own view in a second tab: its HTML from the fixture's record, its script and the API from
+   * this server. `tab.revoked` turns every request away; `say` is an event on its stream.
+   */
+  const phoneTab = async () => {
+    const html = JSON.parse(await readAt(`/api/s/${s}/runs/20261202-090000-9b9b`)).output[0];
+    const js = await readAt('/phone.js');
+    const phone = await page.context().newPage();
+    const tab = { phone, read: readAt, revoked: false };
+    await phone.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        static CLOSED = 2;
+        constructor() {
+          super();
+          this.readyState = 1;
+          window.stream = this;
+          const say = (name, data = '{}') => this.dispatchEvent(new MessageEvent(name, { data }));
+          setTimeout(() => say('open'), 20);
+          setInterval(() => window.asleep || say('ping'), 1000);
+        }
+        close() {}
+      };
+    });
+    await phone.route('http://phone.test/**', async (r) => {
+      const path = new URL(r.request().url()).pathname;
+      if (path === '/') return r.fulfill({ contentType: 'text/html', body: html });
+      if (path === '/phone.js') return r.fulfill({ contentType: 'text/javascript', body: js });
+      if (tab.revoked) return r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"not paired"}' });
+      const body = await readAt(path);
+      if (path !== '/api/sessions') return r.fulfill({ contentType: 'application/json', body });
+      const list = await Promise.all(
+        JSON.parse(body).map(async ({ id, pending, unwatched, blocked }) => ({
+          id,
+          pending,
+          ...(unwatched ? { unwatched: true } : {}),
+          ...(blocked ? { blocked: { title: blocked.title, why: blocked.why } } : {}),
+          ...(await phoneLine(id)),
+        })),
+      );
+      return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
+    });
+    tab.say = (name, data) =>
+      phone.evaluate(
+        ([n, x]) => window.stream.dispatchEvent(new MessageEvent(n, { data: JSON.stringify(x) })),
+        [name, data],
+      );
+    return tab;
+  };
+
+  await check(
+    "A paired phone shows each open session's line under its name, in the words of the page's line: what Claude does and since when, the next call without a reload, TERMINAL with no button for it; after a sleep nothing until it has read again, then what is so now; none once it is revoked; inside the screen at 320 and 390 px",
+    async () => {
+      const r = {};
+      try {
+        await goneOpen();
+        await tellLive('work');
+        r.page = await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        r.open = (await openSessions()).sort();
+        const tab = await phoneTab();
+        const { phone } = tab;
+        try {
+          const row = (x) =>
+            phone.evaluate((id) => {
+              const all = [...document.querySelectorAll('#now > li')];
+              const li = all.find((y) => y.querySelector('.sess').textContent === id);
+              const text = (sel) => li?.querySelector(sel)?.textContent;
+              const { left, right } = li?.getBoundingClientRect() ?? {};
+              return {
+                names: all.map((y) => y.querySelector('.sess').textContent).sort(),
+                word: text('.now-w'),
+                text: text('.now-t'),
+                time: text('.exp'),
+                buttons: document.querySelectorAll('#now :is(button, a, input)').length,
+                fits: left >= 0 && right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+              };
+            }, x);
+          const rowUntil = (fits, ms) =>
+            until(async () => {
+              const x = await row('ui-gone');
+              return { ok: fits(x), ...x };
+            }, ms);
+          const word = (w) => (x) => x.word === w;
+          await phone.setViewportSize({ width: 390, height: 844 });
+          await phone.goto('http://phone.test/');
+          r.work = await rowUntil(word('> WORKING'));
+          // The fixture's agent reports a little later than it is told to.
+          const told = (fits) =>
+            until(async () => {
+              const line = await phoneLine('ui-gone');
+              return { ok: !!line.live && fits(line.live), line };
+            });
+          await tellLive('permission');
+          const { line } = await told((x) => x.asked);
+          await tab.say('live', { s: 'ui-gone', ...line });
+          r.asks = await rowUntil(word('! TERMINAL'));
+          if (out) await phone.screenshot({ path: `${out}/phone-line-390.png` });
+          await phone.setViewportSize({ width: 320, height: 844 });
+          r.small = await row('ui-gone');
+          // An hour's sleep: the clock goes on, nothing is heard, and Claude goes on meanwhile.
+          await phone.evaluate(() => {
+            window.asleep = true;
+            window.awake = Date.now;
+            Date.now = () => window.awake.call(Date) + 3600000;
+          });
+          r.slept = await rowUntil(word(''), 3000);
+          await tellLive('batch');
+          await told((x) => !x.asked);
+          await tellLive('work');
+          await told((x) => /tests/.test(x.text));
+          await phone.evaluate(() => {
+            Date.now = window.awake;
+            window.asleep = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+          });
+          r.woke = await rowUntil((x) => x.word !== '');
+          tab.revoked = true;
+          await phone.evaluate(() => {
+            window.stream.readyState = 2;
+            window.stream.dispatchEvent(new Event('error'));
+          });
+          r.revoked = await until(async () => ({
+            ok: await phone.evaluate(() => document.querySelector('#now').hidden && document.body.dataset.state === 'unpaired'),
+          }));
+        } finally {
+          await phone.close();
+          await page.bringToFront();
+        }
+        await tellLive('stop');
+      } finally {
+        await goneClosed();
+      }
+      const works = (x) => x.word === r.page.word && x.text === r.page.text && /^\d:\d\d$/.test(x.time) && x.fits;
+      return {
+        passed:
+          works(r.work) &&
+          r.work.names.join() === r.open.join() &&
+          r.asks.text === 'asked for permission there' &&
+          /^\d+:\d\d ago$/.test(r.asks.time) &&
+          r.asks.buttons === 0 &&
+          r.small.fits &&
+          r.slept.ok &&
+          r.slept.text === '' &&
+          r.slept.time === '' &&
+          works(r.woke) &&
+          r.revoked.ok,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
+  await check(
+    'A click on the line, or Enter, unfolds upward what runs now and what ended last, each with its time, the step in progress above them; Esc, the line or a click beside it folds it again, and the focus stays on the line; once it is your turn the line opens the bell instead; whole at 1440 and 390 px',
+    async () => {
+      const r = {};
+      const fold = () =>
+        page.evaluate(() => {
+          const el = document.querySelector('#line-fold');
+          const list = document.querySelector('#line-list');
+          if (!el || !list) return { open: null };
+          const box = list.getBoundingClientRect();
+          const rows = (sel) => [...list.querySelectorAll(`${sel} li`)].map((li) => li.innerText.replace(/\s+/g, ' ').trim());
+          const top = document.elementFromPoint(box.left + 20, box.top + 10);
+          return {
+            open: el.open && list.getClientRects().length > 0,
+            head: list.querySelector('.line-doing')?.textContent ?? '',
+            runs: rows('.line-runs'),
+            ends: rows('.line-ends'),
+            text: list.innerText,
+            above: box.bottom <= document.querySelector('#line').getBoundingClientRect().top + 1,
+            inView: box.top >= 0 && box.left >= 0 && box.right <= innerWidth,
+            front: !!top && list.contains(top),
+            cut: document.documentElement.scrollWidth > innerWidth || list.scrollWidth > list.clientWidth,
+            focus: !!document.activeElement?.closest('#line'),
+          };
+        });
+      const foldUntil = (fits) => until(async () => {
+        const x = await fold();
+        return { ok: fits(x), ...x };
+      });
+      try {
+        await goneOpen();
+        await page.locator('#line').click();
+        r.none = await fold();
+        await page.keyboard.press('Escape');
+        await tellLive('work');
+        await lineUntil((x) => x.state === 'working' && /tests/.test(x.text));
+        r.shut = await fold();
+        await page.locator('#line').click();
+        r.runs = await foldUntil((x) => x.open && x.runs.length === 2);
+        r.ticks = await foldUntil((x) => x.runs[0] !== r.runs.runs[0]);
+        await page.keyboard.press('Escape');
+        r.esc = await fold();
+        await page.keyboard.press('Enter');
+        r.enter = await foldUntil((x) => x.open);
+        await tellLive('batch');
+        r.ends = await foldUntil((x) => x.ends?.length === r.none.ends.length + 2);
+        await shot('line-unfolded');
+        await page.locator('#line').click();
+        r.again = await fold();
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.locator('#line').click();
+        r.narrow = await foldUntil((x) => x.open);
+        await shot('line-unfolded-narrow');
+        await page.mouse.click(195, 60);
+        r.beside = await fold();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator('#line').click();
+        await foldUntil((x) => x.open);
+        await inGone('question');
+        await lineUntil((x) => x.state === 'turn');
+        r.turn = await fold();
+        await page.keyboard.press('Enter');
+        r.bell = await page.locator('#waiting[open]').count();
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        await answerGone();
+        await lineUntil((x) => x.state !== 'turn');
+        r.after = await fold();
+        await tellLive('stop');
+        await lineUntil((x) => x.state === 'idle');
+      } finally {
+        await goneClosed();
+      }
+      const whole = (x) => x.open && x.above && x.inView && x.front && !x.cut;
+      return {
+        passed:
+          r.none.open &&
+          r.none.runs.length === 0 &&
+          /Nothing/.test(r.none.text) &&
+          r.shut.open === false &&
+          whole(r.runs) &&
+          r.runs.head === 'Step 2: app' &&
+          /^run the app’s tests \d+:\d\d$/.test(r.runs.runs[0]) &&
+          /^reads app\/live.ts \d+:\d\d$/.test(r.runs.runs[1]) &&
+          r.runs.ends.length === r.none.ends.length &&
+          r.ticks.ok &&
+          r.esc.open === false &&
+          r.esc.focus &&
+          whole(r.enter) &&
+          r.ends.ok &&
+          r.ends.runs.length === 0 &&
+          r.ends.ends.every((x) => / \d+:\d\d just now$/.test(x)) &&
+          r.again.open === false &&
+          whole(r.narrow) &&
+          r.beside.open === false &&
+          r.turn.open === false &&
+          r.turn.focus &&
+          r.bell === 1 &&
+          r.after.open === false &&
+          r.after.focus,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
+  await check(
+    'Claude’s last answer of a turn is in the chat at its time, marked as copied from the terminal; of several with no message of yours in between only the newest is open, and a click or Enter opens an older one; one in the terminal alone, or longer, says so; script, links to script and what looks like a message stay text, long lines stay inside the chat at 1440 and 390 px; a reload shows the same',
+    async () => {
+      const r = {};
+      const copied = () =>
+        page.evaluate(() => {
+          const list = document.querySelector('#timeline');
+          const wrap = document.querySelector('#timeline-wrap');
+          return {
+            rows: [...list.children].flatMap((li) => {
+              const fold = li.querySelector('.copied');
+              if (li.dataset.from === 'user') return ['user'];
+              if (!fold) return /in the terminal/.test(li.textContent) ? ['notice'] : [];
+              const text = fold.querySelector('.say').textContent.trim().slice(0, 20);
+              return [`${fold.open ? 'open' : 'folded'}: ${text}`];
+            }),
+            marks: [...list.querySelectorAll('.copied > summary')].map((x) => x.innerText.replace(/\s+/g, ' ').trim()),
+            live: list.getAttribute('aria-live'),
+            cut: wrap.scrollWidth > wrap.clientWidth || document.documentElement.scrollWidth > innerWidth,
+          };
+        });
+      const copiedUntil = (fits) => until(async () => {
+        const x = await copied();
+        return { ok: fits(x), ...x };
+      });
+      const has = (text) => (x) => x.rows.some((y) => y.includes(text));
+      try {
+        await goneOpen();
+        const before = (await copied()).rows;
+        const own = (x) => x.rows.slice(before.length);
+        await tellLive('first');
+        r.first = await copiedUntil(has('The order page'));
+        await tellLive('second');
+        r.second = await copiedUntil(has('All 12'));
+        r.two = own(r.second);
+        await page.locator('#timeline .copied:not([open]) > summary').last().focus();
+        await page.keyboard.press('Enter');
+        r.opened = own(await copied());
+        await shot('chat-answers');
+        await page.evaluate(() =>
+          pageFetch('/api/s/ui-gone/event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'text', text: 'Thank you, go on.' }),
+          }),
+        );
+        await copiedUntil((x) => own(x).includes('user'));
+        await tellLive('third');
+        r.third = own(await copiedUntil(has('The branch')));
+        await tellLive('long');
+        await copiedUntil(has('All is well'));
+        r.longer = (await page.locator('#timeline > li').last().innerText()).slice(-80);
+        await tellLive('down');
+        r.down = own(await copiedUntil((x) => x.rows.at(-1) === 'notice'));
+        await tellLive('hostile');
+        r.hostile = await copiedUntil(has('<script>'));
+        r.safe = await page.evaluate(() => {
+          const say = [...document.querySelectorAll('#timeline .copied .say')].at(-1);
+          return {
+            tags: say.querySelectorAll('script, img, li, [data-id], [onerror]').length,
+            links: [...say.querySelectorAll('a')].map((a) => a.getAttribute('href')),
+            title: document.title,
+          };
+        });
+        await page.reload();
+        await lineUntil((x) => x.state !== '');
+        r.reloaded = await copiedUntil(has('<script>'));
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.locator('#chat-toggle').click();
+        await page.waitForTimeout(400);
+        r.narrow = await copied();
+        await shot('chat-answers-narrow');
+      } finally {
+        await goneClosed();
+      }
+      const tail = (x) => JSON.stringify(x.slice(-4));
+      return {
+        passed:
+          r.first.ok &&
+          r.first.marks.every((x) => /^Claude copied from the terminal \d\d:\d\d$/.test(x)) &&
+          JSON.stringify(r.two) === JSON.stringify(['folded: The order page shows', 'open: All 12 tests pass.']) &&
+          r.opened.every((x) => x.startsWith('open')) &&
+          JSON.stringify(r.third) ===
+            JSON.stringify([...r.opened, 'user', 'open: The branch is ready.']) &&
+          /first 4,000 characters/.test(r.longer) &&
+          r.down.at(-1) === 'notice' &&
+          r.safe.tags === 0 &&
+          r.safe.links.every((x) => !/javascript/i.test(x)) &&
+          !/taken|^1$/.test(r.safe.title) &&
+          !r.hostile.cut &&
+          r.reloaded.ok &&
+          tail(r.reloaded.rows) === tail(r.hostile.rows) &&
+          r.reloaded.rows.filter((x) => x.startsWith('open')).length === 2 &&
+          !r.narrow.cut,
+        evidence: JSON.stringify(r),
+      };
+    },
+  );
+
   // What a fresh load shows for a session that isn't open, here and after the sessions close.
   const linkState = () =>
     page.evaluate(() => {
@@ -6193,43 +6809,11 @@ async (page) => {
     },
   );
 
-  // The phone's own view in a second tab: its HTML from the fixture's record, its script and the API from this server.
   await check(
     "The phone's banner says that messages and replies are blocked, until when and why, inside the screen at 320, 390 and 1024 px, and goes when the limit is over",
     async () => {
-      const read = (path) => page.evaluate(async (at) => (await pageFetch(at, { cache: 'no-store' })).text(), path);
-      const html = JSON.parse(await read(`/api/s/${s}/runs/20261202-090000-9b9b`)).output[0];
-      const js = await read('/phone.js');
-      const phone = await page.context().newPage();
+      const { phone, read } = await phoneTab();
       try {
-        await phone.addInitScript(() => {
-          window.EventSource = class extends EventTarget {
-            constructor() {
-              super();
-              this.readyState = 1;
-              window.stream = this;
-              const say = (name, data = '{}') => this.dispatchEvent(new MessageEvent(name, { data }));
-              setTimeout(() => say('open'), 20);
-              setInterval(() => say('ping'), 1000);
-            }
-            close() {}
-          };
-        });
-        await phone.route('http://phone.test/**', async (r) => {
-          const path = new URL(r.request().url()).pathname;
-          if (path === '/') return r.fulfill({ contentType: 'text/html', body: html });
-          if (path === '/phone.js') return r.fulfill({ contentType: 'text/javascript', body: js });
-          const body = await read(path);
-          if (path !== '/api/sessions') return r.fulfill({ contentType: 'application/json', body });
-          // As a paired device gets it (tw.ts), without what only the page may see.
-          const list = JSON.parse(body).map(({ id, pending, unwatched, blocked }) => ({
-            id,
-            pending,
-            ...(unwatched ? { unwatched: true } : {}),
-            ...(blocked ? { blocked: { title: blocked.title, why: blocked.why } } : {}),
-          }));
-          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) });
-        });
         // This page is behind the phone's tab now, so the server is asked, not the page.
         const stopped = async (yes) =>
           until(async () => ({ ok: /"blocked"/.test(await read('/api/sessions')) === yes }), 20000);
@@ -6465,6 +7049,11 @@ async (page) => {
       return { passed: r.url === '/' && r.tabs === 0 && r.stage === 'No sessions yet', evidence: JSON.stringify(r) };
     },
   );
+
+  await check('With no session open there is no line under the page', async () => {
+    const at = await lineNow();
+    return { passed: at === null, evidence: JSON.stringify(at) };
+  });
 
   await check('No console errors or page errors through all of the above', () => ({
     passed: errors.length === 0,

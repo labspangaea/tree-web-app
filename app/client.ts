@@ -8,7 +8,14 @@
  * imported: it is Bun code. What the server sends is checked against its type where it enters
  * (`call` with a guard from narrow.ts), never cast to it.
  */
-import { MS_PER_SECOND, PAGE_META, SECONDS_PER_MINUTE } from '../shared/wire';
+import {
+  MS_PER_SECOND,
+  PAGE_META,
+  SECONDS_PER_DAY,
+  SECONDS_PER_HOUR,
+  SECONDS_PER_MINUTE,
+} from '../shared/wire';
+import { LINE, type Line, type LineState, type LiveLine } from './live';
 import {
   arrayOf,
   either,
@@ -136,6 +143,65 @@ export function remaining(iso: string) {
   const s = Math.max(0, Math.floor((Date.parse(iso) - Date.now()) / MS_PER_SECOND));
   return `${Math.floor(s / SECONDS_PER_MINUTE)}:${pad2(s % SECONDS_PER_MINUTE)}`;
 }
+export function ago(iso: string) {
+  const d = new Date(iso);
+  const s = (Date.now() - d.getTime()) / MS_PER_SECOND;
+  if (Number.isNaN(s)) return '';
+  if (s < SECONDS_PER_MINUTE) return 'just now';
+  if (s < SECONDS_PER_HOUR) return `${Math.floor(s / SECONDS_PER_MINUTE)} min ago`;
+  if (s < SECONDS_PER_DAY) return `${Math.floor(s / SECONDS_PER_HOUR)} h ago`;
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+/** `1:42`. */
+export const minutes = (s: number) =>
+  `${Math.floor(s / SECONDS_PER_MINUTE)}:${pad2(Math.floor(s % SECONDS_PER_MINUTE))}`;
+/** `1:42` since an ISO time. */
+export function elapsed(since: string | undefined) {
+  // No `since`: an Invalid Date, so NaN, and ''.
+  const s = Math.max(
+    0,
+    Math.floor((Date.now() - new Date(since ?? NaN).getTime()) / MS_PER_SECOND),
+  );
+  return Number.isNaN(s) ? '' : minutes(s);
+}
+
+// ---- the line: what Claude does now ---------------------------------------------------------------
+
+/** Each state's mark and name. */
+export const LINE_WORDS: Record<LineState, [string, string]> = {
+  [LINE.TERMINAL]: ['!', 'Terminal'],
+  [LINE.TURN]: ['!', 'Your turn'],
+  [LINE.SILENT]: ['?', 'Silent'],
+  [LINE.WORKING]: ['>', 'Working'],
+  [LINE.IDLE]: ['=', 'Idle'],
+};
+/** The line in words, the same on the page and on a phone. */
+export function lineSays({ state, text, since, ago: ended }: Line) {
+  const [mark, name] = LINE_WORDS[state];
+  const iso = (at: number) => new Date(at).toISOString();
+  const time = since === undefined ? '' : elapsed(iso(since));
+  return {
+    word: `${mark} ${name.toUpperCase()}`,
+    text: ended === undefined ? text : `${text} ${ago(iso(ended))}`,
+    time: time && state === LINE.TERMINAL ? `${time} ago` : time,
+  };
+}
+/** What both get of a conversation (live.ts `LiveLine`). */
+export const liveLineFields = {
+  sign: isNumber,
+  open: isBoolean,
+  count: isNumber,
+  text: opt(isString),
+  at: opt(isNumber),
+  last: opt(isString),
+  asked: opt(
+    isShape<NonNullable<LiveLine['asked']>>({
+      what: isKeyOf({ permission: true, question: true }),
+      at: isNumber,
+    }),
+  ),
+  end: opt(isShape<NonNullable<LiveLine['end']>>({ how: isString, at: isNumber })),
+};
 
 // ---- the API ------------------------------------------------------------------------------------
 
