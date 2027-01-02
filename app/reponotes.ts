@@ -88,23 +88,75 @@ export function troubleOf(repo: Pick<Repo, 'name' | 'path'>, said: string): Repo
   };
 }
 
+/** A note on `repo`, with the git command that helps and that in words. */
+const noteOn = (repo: Repo, text: string, args?: string, ask = args): RepoNote => ({
+  repo: repo.name,
+  text: `${repo.name}: ${text}`,
+  ...(args && ask ? { command: inRepo(repo.path, args), ask } : {}),
+});
+const isShallow = (repo: Repo) =>
+  gitOut(repo.path, ['rev-parse', '--is-shallow-repository']) === 'true';
+
 /** Why `repo` has no branch to compare with: it has no remote, its branches are not here, or which one is not known. */
 export function noBaseOf(repo: Repo, branch: string | null): RepoNote {
-  const say = (text: string, args?: string, ask = args): RepoNote => ({
-    repo: repo.name,
-    text: `${repo.name}: ${text}`,
-    ...(args && ask ? { command: inRepo(repo.path, args), ask } : {}),
-  });
   if (branch)
-    return say(`this branch and ${branch} have no commit in common here. Fetch the rest:`, FETCH);
+    return noteOn(
+      repo,
+      `this branch and ${branch} have no commit in common here. Fetch the rest:`,
+      isShallow(repo) ? 'fetch --unshallow origin' : FETCH,
+    );
   if (!gitOut(repo.path, ['remote']))
-    return say('it has no remote, so there is no branch to compare with.');
+    return noteOn(repo, 'it has no remote, so there is no branch to compare with.');
   if (!gitOut(repo.path, ['for-each-ref', 'refs/remotes/']))
-    return say('no branch of its remote is here yet. Fetch them:', FETCH);
-  return say(
+    return noteOn(repo, 'no branch of its remote is here yet. Fetch them:', FETCH);
+  return noteOn(
+    repo,
     'which branch it is merged into is not known here. Ask the remote:',
     'remote set-head origin --auto',
     'ask origin for its default branch and set it here',
+  );
+}
+
+const fetchOf = (branch: string) =>
+  `fetch origin ${shellWord(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)}`;
+/**
+ * The same before a request to let a commit of `repo` out, which waits for it: each command ends that, also
+ * in a clone that has only some branches. `branch`: the one that is here and has no commit in common with it.
+ */
+export function noRequestBase(
+  repo: Repo,
+  o: { branch: string | null; into?: string | undefined; isDefault: boolean },
+): RepoNote {
+  const { branch, into, isDefault } = o;
+  if (branch !== null)
+    return isShallow(repo)
+      ? noBaseOf(repo, branch)
+      : noteOn(
+          repo,
+          `this commit and ${branch} have no commit in common, so nothing can be compared. Bring the two together, and solve what conflicts:`,
+          `merge --allow-unrelated-histories ${shellWord(branch)}`,
+        );
+  if (!gitOut(repo.path, ['remote'])) return noBaseOf(repo, null);
+  if (!gitOut(repo.path, ['for-each-ref', 'refs/remotes/']))
+    return noteOn(
+      repo,
+      "no branch of its remote is here yet. If it has none, there is nothing to compare with: the first push to an empty remote is the user's own to do. Else fetch them:",
+      FETCH,
+    );
+  if (into?.startsWith('origin/'))
+    return noteOn(
+      repo,
+      `branch ${into} of origin is not here. Name it without origin/: ${into.replace('origin/', '')}`,
+    );
+  if (into !== undefined)
+    return noteOn(repo, `branch ${into} of origin is not here. Fetch it:`, fetchOf(into));
+  if (isDefault) return noteOn(repo, "a push to the default branch is the user's own to do.");
+  const all = fetchOf('*');
+  return noteOn(
+    repo,
+    'which branch it is merged into is not known here. Ask the remote:',
+    `${all} && ${inRepo(repo.path, 'remote set-head origin --auto')}`,
+    'fetch the branches of origin, ask it for its default branch and set that here',
   );
 }
 

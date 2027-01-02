@@ -268,6 +268,7 @@ const ROUTES: Row[] = [
       [AGENT_RUN.STEP, 'run'],
       [AGENT_RUN.LADDER, 'ladder'],
       [AGENT_RUN.DEPLOY, 'deploy'],
+      [AGENT_RUN.RED, 'red'],
       [AGENT_RUN.COLLECT, 'collect'],
     ] as const
   ).map(([name, chain]) => ({
@@ -537,7 +538,7 @@ describe('the agent part can’t do what is the user’s, also with a body that 
     const done: Promise<AskResult> = ask(
       root,
       S,
-      { action: 'mr', title: 'Push', detail: 'Closes #7.', minutes: 1, origin },
+      { action: 'comment', title: 'Push', detail: 'Closes #7.', minutes: 1, origin },
       resolve,
     );
     const at = s(`asks/${await promise}`);
@@ -805,7 +806,7 @@ describe('what the agent part gets', () => {
   });
 
   it('the server checks the version of each request too', async () => {
-    for (const contract of ['', '1.1', '2.0', 'x']) {
+    for (const contract of ['', '1.2', '2.0', 'x']) {
       const headers = signedFor('/api/store', { contract });
       const res = await fetch(`${origin}/api/store`, { headers });
       expect([contract, res.status, (await json(res)).code]).toEqual([contract, 426, 'contract']);

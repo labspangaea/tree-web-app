@@ -212,7 +212,25 @@ import {
   type Show,
 } from './checkout';
 import { GIT_ENV, git, gitOut, isCheckout, viaFile } from '../shared/git';
+import { DIFF_OPTIONS, baseOf, gitSays, requestBase, type Going } from './base';
 import { EDITING_MS, fileState, parseUnifiedDiff, type FileTrack, type ParsedDiff } from './diff';
+import {
+  RED_END,
+  changesOf,
+  judged,
+  keptTests,
+  namesOf,
+  nothingIn,
+  olderOf,
+  olderText,
+  provedOf,
+  readWork,
+  redResult,
+  type Judged,
+  type OlderChange,
+  type RedChange,
+  type RedTest,
+} from './red';
 import { renderTree } from './render';
 import {
   PROFILE_PORTS,
@@ -268,6 +286,7 @@ import {
 } from './passkey';
 import { qrSvg, qrTerminal } from './qr';
 import type { ActiveSession, Asked } from '../shared/question';
+import type { RedEnd, RedPlan } from '../shared/red';
 import {
   ANSWERS,
   addFeedback,
@@ -285,7 +304,6 @@ import {
 import { withLock, withLongLock } from './lock';
 import {
   branchAt,
-  noBaseOf,
   repointed,
   troubleOf,
   whyEmpty,
@@ -467,6 +485,18 @@ const ISO_AT = { TIME: 11, MINUTE_END: 16, SECOND_END: 19 } as const;
 
 /** The contract versions the server speaks with the agent part, one per major. */
 const SERVES = [CONTRACT];
+/** The contract that has `tw red`. */
+const WITH_RED = ['1.1'];
+/** Error `err` for a plugin that speaks `contract`: one from before `tw red` can't run what it names. */
+function forOlder(contract: string | null, err: unknown): unknown {
+  if (
+    err instanceof Error &&
+    err.message.includes('tw red ') &&
+    !pickContract([contract ?? ''], WITH_RED)
+  )
+    err.message += '. This plugin has no tw red yet, so update it first: /plugin update tree-web';
+  return err;
+}
 const TAIL_LINES = 40;
 const DEBOUNCE_MS = 300;
 const FS_COALESCE_MS = 50;
@@ -515,7 +545,6 @@ const CHANGES_WINDOW = {
 const PROGRESS_WINDOW = { id: 'progress', n: 0, name: 'progress', virtual: true, panes: [] };
 /** Where the runs' logs go. */
 const RUNS_WINDOW = 'runs';
-const DIFF_OPTIONS = ['--no-color', '--no-ext-diff', '--no-textconv'];
 /** Lines of context around a hunk: git's 3, or for `context=full` the whole file (`-U<large>`). */
 const CONTEXT = 3;
 const FULL_CONTEXT = 1_000_000;
@@ -570,6 +599,7 @@ const CHAIN = {
   RUN: 'run',
   LADDER: 'ladder',
   DEPLOY: 'deploy',
+  RED: 'red',
   GUARD: 'guard',
   SAVE: 'save',
   RESUME: 'resume',
@@ -896,7 +926,7 @@ function ackTarget(root: string, s: string, id: string, state: AckState): Record
  * decide) announce themselves when done, so the chat keeps a decision right before its run and the
  * Monitor never hands the agent an unfinished run.
  */
-const LONG_CHAINS = new Set<string>([CHAIN.RUN, CHAIN.LADDER, CHAIN.DEPLOY]);
+const LONG_CHAINS = new Set<string>([CHAIN.RUN, CHAIN.LADDER, CHAIN.DEPLOY, CHAIN.RED]);
 
 /**
  * The chains that answer a page message of each kind (`--re`), when their run needs no summary: a
@@ -1088,7 +1118,7 @@ function commandOf(pid: number): string | null {
 }
 
 /** The chains the agent part works on: it reports every few seconds (runner.ts). */
-const REPORTED = new Set<string>([CHAIN.RUN, CHAIN.LADDER, CHAIN.DEPLOY, CHAIN.COLLECT]);
+const REPORTED = new Set<string>([CHAIN.RUN, CHAIN.LADDER, CHAIN.DEPLOY, CHAIN.RED, CHAIN.COLLECT]);
 /** A run nobody reported on for this long is lost, until the next report. */
 const QUIET_MINUTES = 2;
 const QUIET_MS = QUIET_MINUTES * MS_PER_MINUTE;
@@ -2498,9 +2528,23 @@ interface Kept {
   log?: { size: number; gen: string; dropped: boolean };
   step?: { cmd: string; repo: string; end?: StepEnd };
   deploy?: { apps: Wanted[]; end?: DeployEnd };
+  red?: RedAsked & { end?: RedEnd };
   /** A ladder's, by the rung's place in its list. */
   rungs?: Record<string, RungAt>;
   collect?: Collect;
+}
+/** What a `red` checks: `files` are the ones its report may name. */
+interface RedAsked {
+  repo: string;
+  commit: string;
+  /** What `commit` holds: the same in a commit that only says it in other words. */
+  tree: string;
+  base: string;
+  branch: string;
+  /** There was work that is not in `commit`. */
+  dirty: boolean;
+  keeps?: string;
+  files: string[];
 }
 /** What each state of an app at the end of a deploy counts as. */
 const DEPLOY_LEVEL: Readonly<Record<DeployApp['state'], Level>> = {
@@ -2567,6 +2611,13 @@ const KEPT_SCHEMA = Joi.object<Kept>({
   }),
   step: Joi.object({ cmd: TEXT.required(), repo: TEXT.required(), end: END_SCHEMA }),
   deploy: Joi.object({ apps: WANTED.required(), end: DEPLOY_END }),
+  red: Joi.object({
+    ...{ repo: TEXT.required(), commit: TEXT.required(), tree: TEXT.required() },
+    ...{ base: TEXT.required(), branch: TEXT.required(), dirty: Joi.boolean().required() },
+    keeps: TEXT,
+    files: Joi.array().items(TEXT).required(),
+    end: RED_END,
+  }),
   rungs: Joi.object().pattern(
     Joi.string(),
     Joi.alternatives(
@@ -2603,6 +2654,8 @@ interface Begun {
   issues?: (OnHost & { iid: number })[];
   /** A deploy's: where each app says what it runs, and its checkout. */
   apps?: (Wanted & { url: string; path: string })[];
+  /** A red's: the tests to run on the old and the new code of the checkout `cwd`. */
+  red?: RedPlan;
 }
 interface Who {
   /** The process that runs the step: the agent part's. */
@@ -2741,7 +2794,7 @@ interface Report {
 
 /** `kept` with how its run ended, which is checked. */
 function withEnd(kept: Kept, end: object): Kept {
-  const { step, deploy, collect } = kept;
+  const { step, deploy, red, collect } = kept;
   if (collect) return { ...kept, collect: { ...collect, ...collectEnd(collect, end) } };
   if (step) return { ...kept, step: { ...step, end: mustEnd(END_SCHEMA, end) } };
   if (deploy) {
@@ -2752,6 +2805,13 @@ function withEnd(kept: Kept, end: object): Kept {
     if ('apps' in told && !(told.apps.length === apps.length && told.apps.every(same)))
       throw new UsageError('end: its apps are not the ones of this deploy');
     return { ...kept, deploy: { apps, end: told } };
+  }
+  if (red) {
+    const told = mustEnd(RED_END, end);
+    const ran = 'failed' in told ? [] : [...told.old, ...told.now];
+    const other = ran.find((x) => !red.files.includes(x.path));
+    if (other) throw new UsageError(`end: ${other.path} is not a file of this check`);
+    return { ...kept, red: { ...red, end: told } };
   }
   if (Object.keys(end).length) throw new UsageError('end: a ladder’s is empty');
   return kept;
@@ -2776,7 +2836,7 @@ function takeReport(root: string, s: string, id: string, report: Report): boolea
   const again = collect?.read && seq <= kept.seq;
   const now = end && !again ? withEnd(kept, end) : { ...kept };
   const over = collect ? collect.read && (!collect.got || collect.end) : false;
-  if ((kept.step?.end ?? kept.deploy?.end ?? over) && seq > kept.seq)
+  if ((kept.step?.end ?? kept.deploy?.end ?? kept.red?.end ?? over) && seq > kept.seq)
     throw new Error(`run ${id} takes no report: its ${run.chain} has ended`);
   if (seq > kept.seq + 1) throw new UsageError(`seq: ${String(kept.seq + 1)} is next`);
   if (seq === kept.seq + 1) {
@@ -2813,7 +2873,12 @@ function mustEnd<T>(schema: Joi.AlternativesSchema<T>, end: object): T {
  * The record of a run whose end was reported, its result worked out now unless it was before; a
  * collect whose texts came may first want images.
  */
-async function endedRun(root: string, s: string, id: string, end: object): Promise<Run | Wants> {
+async function endedRun(
+  root: string,
+  s: string,
+  id: string,
+  { end, origin }: { end: object; origin: string },
+): Promise<Run | Wants> {
   const run = runAt(root, s, id);
   if (run.state === RUN_STATE.DONE) return run;
   const kept = keptOf(root, s, run);
@@ -2824,14 +2889,28 @@ async function endedRun(root: string, s: string, id: string, end: object): Promi
       ? endStep(root, s, run, kept, kept.step)
       : kept.deploy
         ? endDeploy(root, s, run, kept.deploy, kept.log)
-        : kept.collect
-          ? endCollect(root, s, run, kept.collect, end)
-          : endLadder(root, s, run, kept));
+        : kept.red
+          ? endRed(root, s, run, kept.red, origin)
+          : kept.collect
+            ? endCollect(root, s, run, kept.collect, end)
+            : endLadder(root, s, run, kept));
     if ('wants' in done) return done;
     rmSync(keptFile(root, s, id), { force: true });
     return done;
   } finally {
     heard.delete(id);
+  }
+}
+
+/** Lets gitleaks redact the whole log `file` once it has ended; `say` hears when it could not. */
+async function redactLog(root: string, file: string, say: (note: string) => void): Promise<void> {
+  try {
+    const all = await redactAll(readFileSync(file, 'utf8'), defaultDeps(root));
+    if (Object.keys(all.redactions).length) writeAtomic(file, all.text);
+  } catch (err) {
+    say(
+      `gitleaks did not read the log, so it may show a secret of a kind tw does not know: ${message(err)}`,
+    );
   }
 }
 
@@ -2883,15 +2962,8 @@ function endStep(
       return { exit, ms, failures, result, tail, pane, ...(commit ? { commit } : {}) };
     })
     .then('guard', async (out, say): Promise<RunOutput> => {
-      try {
-        const all = await redactAll(readFileSync(file, 'utf8'), defaultDeps(root));
-        if (Object.keys(all.redactions).length) writeAtomic(file, all.text);
-      } catch (err) {
-        // The guard below can't run either, so it holds the tail.
-        say(
-          `gitleaks did not read the log, so it may show a secret of a kind tw does not know: ${message(err)}`,
-        );
-      }
+      // When it fails the guard below can't run either, so that holds the tail.
+      await redactLog(root, file, say);
       const names = out.failures.map((f) => f.name);
       const guarded = await guard(root, s, 'in', 'run', [out.tail.join('\n'), names.join('\n')]);
       const [tail, failed] = guarded.results;
@@ -2985,8 +3057,10 @@ function runningRuns(root: string, s: string): Run[] {
   return unfinishedRuns(root, s).filter((r) => r.state === RUN_STATE.RUNNING);
 }
 
+/** What a run is called among the others: a check of a repo as its log pane. */
 const stepName = (run: Run): string => {
-  const step = field(run.input, 'step');
+  const step =
+    run.chain === CHAIN.RED ? redPane(String(field(run.input, 'repo'))) : field(run.input, 'step');
   return typeof step === 'string' ? step : run.chain;
 };
 
@@ -2998,7 +3072,9 @@ const stepName = (run: Run): string => {
  */
 function checkAlone(root: string, s: string, step: string, alone: boolean, parent?: string): void {
   const others = runningRuns(root, s).filter((r) => r.id !== parent);
-  const same = others.find((r) => r.chain === CHAIN.RUN && stepName(r) === step);
+  const same = others.find(
+    (r) => (r.chain === CHAIN.RUN || r.chain === CHAIN.RED) && stepName(r) === step,
+  );
   if (same)
     throw new BusyError(`${step} is running already (run ${same.id}); run it again when that ends`);
   const lone = others.find((r) => r.alone);
@@ -3228,6 +3304,215 @@ function endDeploy(
       for (const [i, ms] of [end?.fetch, end?.wait].entries())
         if (run.steps[i] && ms !== undefined) run.steps[i].ms = ms;
       if (!run.output?.apps.every((x) => x.state === 'deployed')) run.ok = false;
+    },
+  });
+}
+
+// ---- the red chain (tw red) ---------------------------------------------------------------------
+
+const redPane = (repo: string) => `red-${repo}`;
+
+interface RedOutput extends Omit<RedAsked, 'files' | 'dirty'>, Judged {
+  /** What the older tests lost, old and new: for the user to decide. */
+  older: OlderChange[];
+  /** The files with lines that were only added around them. */
+  around: string[];
+  /** Why there was nothing to prove. */
+  nothing?: string;
+  result: Result;
+  pane: string;
+  /** The guard over the names and texts from the repo and its tests. */
+  guard: { run: string; held: string[] };
+}
+
+/**
+ * The commit repo `name` is at, and what `tw red` compares it with: where it came from `into` or, when that
+ * is not given, the branch its request goes into as far as tw knows. Refused without one, saying what to do.
+ */
+function redTarget(root: string, s: string, name: string, into?: string) {
+  const session = loadSession(root, s);
+  const repo = session.repos.find((r) => r.name === name);
+  if (!repo) throw new UsageError(`red ${name}: not a repo of session ${s}`);
+  needFolders(root, s, session, [repo]);
+  if (into !== undefined && (into.startsWith('-') || !isBranchName(repo, into)))
+    throw new UsageError(`red --into ${into}: no branch name`);
+  const commit = gitSays(repo.path, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  return { repo, commit, ...redBase(repo, commit, { into }) };
+}
+const isBranchName = (repo: Repo, name: string) =>
+  git(repo.path, ['check-ref-format', `refs/heads/${name}`]).code === 0;
+function redBase(repo: Repo, commit: string, going: Going): { base: string; branch: string } {
+  const against = requestBase(repo, commit, going);
+  if ('problem' in against) {
+    const { text, command } = against.problem;
+    throw new Error(command === undefined ? text : `${text} ${command}`);
+  }
+  return { base: against.rev, branch: against.branch };
+}
+const treeOf = (repo: Repo, commit: string) =>
+  gitSays(repo.path, ['rev-parse', '--verify', `${commit}^{tree}`]).trim();
+
+/**
+ * Starts the `red` chain for the agent part (`tw red`): whether the new tests of the repo's commit
+ * fail on the code it started from. What to run is read from git here; `keeps` is the agent's reason
+ * why tests that pass there are right, and is guarded first. Without a base it is refused, saying
+ * what to fetch.
+ */
+async function startRed(
+  root: string,
+  s: string,
+  { repo: name, keeps, into, pid }: { repo: string; keeps?: string; into?: string; pid: number },
+): Promise<Begun> {
+  const { repo, commit, base, branch } = redTarget(root, s, name, into);
+  const { files, carry } = readWork(repo.path, base, commit);
+  const why = keeps && passedOut(await guard(root, s, 'out', 'red', [keeps]));
+  const asked: RedAsked = {
+    ...{ repo: name, commit, tree: treeOf(repo, commit), base, branch },
+    dirty: gitSays(repo.path, ['status', '--porcelain=v1']) !== '',
+    ...(why ? { keeps: why } : {}),
+    files: files.map((f) => f.path),
+  };
+  const pane = redPane(name);
+  const begun = inSession(root, s, () => {
+    checkAlone(root, s, pane, false);
+    const slot = paneSlot(root, s, newWindow(root, s, RUNS_WINDOW).id, pane, 'log');
+    const [old, now] = [base, commit].map((sha) => sha.slice(0, SHORT_SHA));
+    putPane(root, s, slot, `$ tw red ${name}\nold ${old ?? ''} (${branch}), new ${now ?? ''}\n`);
+    const id = runId();
+    heard.set(id, Date.now());
+    keep(root, s, id, { seq: 0, log: logOf(root, s, slot.path), red: asked });
+    const input = { repo: name, ...(why ? { keeps: why } : {}) };
+    return begin(root, s, id, CHAIN.RED, input, slot.path, { pid });
+  });
+  return {
+    ...{ run: begun.id, pane: begun.pane ?? '', cwd: repo.path },
+    red: { base, commit, files, carry },
+  };
+}
+
+/** The verdict and the lost texts as the guard leaves them: all names are one text to it, as are all paths. */
+async function guardRed(
+  root: string,
+  s: string,
+  judgedNow: Judged,
+  { older, around }: { older: readonly OlderChange[]; around: readonly string[] },
+) {
+  const files = around.map((path) => ({ path }));
+  const named = [...judgedNow.tests, ...judgedNow.failing, ...older, ...files];
+  const lists = (['name', 'path', 'said'] as const).map((key) =>
+    named.map((x) => String(field(x, key) ?? '').replaceAll('\n', ' ')),
+  );
+  const texts = [...lists.map((list) => list.join('\n')), ...older.flatMap((x) => [x.old, x.new])];
+  const { run, results } = await guard(root, s, 'in', 'red', texts);
+  const held = results.filter((r) => !r.ok).map(heldLabel);
+  const clean = (i: number) => {
+    const r = results[i];
+    return r?.ok ? r.text : `[held by the guard: ${heldLabel(r)}]`;
+  };
+  /** `x`, the `i`-th named, with what the guard left of its own words. */
+  const cleaned = <T extends { path: string }>(x: T, i: number): T => {
+    const own = (['name', 'path', 'said'] as const).flatMap((key, k): [string, string][] =>
+      field(x, key) === undefined
+        ? []
+        : [[key, results[k]?.ok ? (clean(k).split('\n')[i] ?? '[redacted]') : clean(k)]],
+    );
+    return { ...x, ...Object.fromEntries<string>(own) };
+  };
+  const { tests, failing } = judgedNow;
+  const before = tests.length + failing.length;
+  return {
+    tests: tests.map((t, i) => cleaned(t, i)),
+    failing: failing.map((t, i) => cleaned(t, tests.length + i)),
+    older: older.map((x, i) => {
+      const at = lists.length + 2 * i;
+      const { from: _from, under: _under, ...rest } = cleaned(x, before + i);
+      return { ...rest, old: clean(at), new: clean(at + 1) };
+    }),
+    around: files.map((x, i) => cleaned(x, before + older.length + i).path),
+    stopped: judgedNow.stopped,
+    guard: { run, held },
+  };
+}
+
+/**
+ * `older`, all there are of repo `name`, each with what the user answered in the bell: a yes to just this
+ * change, or a no to any change of that old test, or of the lines around the tests in that file. The last answer counts. A yes is checked as any approval is
+ * (`signedAsk`), so none comes from an edited record, another session or a save.
+ */
+async function decidedOlder(
+  root: string,
+  s: string,
+  name: string,
+  older: readonly OlderChange[],
+  origin: string,
+): Promise<OlderChange[]> {
+  const said = new Map<string, 'yes' | 'no'>();
+  const answers = asksOf(root, s)
+    .filter((a) => a.red)
+    .sort((a, b) => Date.parse(a.answered_at ?? '') - Date.parse(b.answered_at ?? ''));
+  for (const { id, state, red } of answers) {
+    const yes =
+      state === ASK_STATE.APPROVED &&
+      (await signedAsk(root, s, id, origin).then(
+        () => true,
+        () => false,
+      ));
+    if (!yes && state !== ASK_STATE.DECLINED) continue;
+    for (const { sha256: change, was } of red?.changes ?? []) {
+      said.set(change, yes ? 'yes' : 'no');
+      said.set(was, yes ? 'yes' : 'no');
+    }
+  }
+  const changes = changesOf(name, older);
+  return older.map((x, i) => {
+    const { sha256: change = '', was = '' } = changes[i] ?? {};
+    const decided = said.get(change) ?? (said.get(was) === 'no' ? 'no' : undefined);
+    return decided ? { ...x, decided } : x;
+  });
+}
+
+/**
+ * The rest of the `red` chain, once the agent part ran the tests: the verdict, worked out here from git
+ * and the results, then the guard over every word of the repo and its tests. It is ✓ when each new
+ * test is proven (or kept), the older ones pass and lost nothing; with nothing to prove too.
+ */
+function endRed(
+  root: string,
+  s: string,
+  begun: Run,
+  { files: _files, dirty, end, ...asked }: NonNullable<Kept['red']>,
+  origin: string,
+): Promise<Run<RedOutput>> {
+  const pane = begun.pane ?? '';
+  let ok = false;
+  const typed = pipe<unknown>()
+    .then('tests', () => {
+      if (!end || 'failed' in end) throw new Error(redactFast(end?.failed ?? 'it did not end'));
+      return end;
+    })
+    .then('verdict', (ran) => {
+      const session = loadSession(root, s);
+      const repos = session.repos.filter((r) => r.name === asked.repo);
+      needFolders(root, s, session, repos);
+      const work = readWork(repos[0]?.path ?? '', asked.base, asked.commit);
+      return { work, judged: judged(work, ran, asked.keeps !== undefined) };
+    })
+    .then('guard', async ({ work, judged: verdict }, say): Promise<RedOutput> => {
+      await redactLog(root, join(root, s, pane), say);
+      const { nothing } = work;
+      const all = olderOf(work, verdict.stopped);
+      const older = await decidedOlder(root, s, asked.repo, all, origin);
+      const clean = await guardRed(root, s, verdict, { older, around: work.around });
+      const said = redResult({ ...work, older: clean.older, around: clean.around }, clean, dirty);
+      ({ ok } = said);
+      return { ...asked, ...clean, ...(nothing && { nothing }), result: said.result, pane };
+    });
+  return chained(root, s, CHAIN.RED, begun.input, pane, typed, {
+    begun,
+    post: (run) => {
+      // The tests took their time in the agent part.
+      if (run.steps[0] && end && 'ms' in end) run.steps[0].ms = end.ms;
+      run.ok &&= ok;
     },
   });
 }
@@ -3939,6 +4224,14 @@ interface AskRecord {
   why?: string;
   /** The request of the agent part that asked it: sent again after a restart, it finds this ask. */
   key?: string;
+  /** The changes to older tests it is about (`tw red`); signed. */
+  red?: RedAnswer;
+}
+interface RedAnswer {
+  repo: string;
+  /** The branch the commit was compared with, when it was named: Ask again compares with it too. */
+  into?: string;
+  changes: RedChange[];
 }
 
 /**
@@ -3983,6 +4276,13 @@ const ASK_SCHEMA = Joi.object<AskRecord>({
     }),
   ),
   commits: Joi.object().pattern(Joi.string(), TEXT),
+  red: Joi.object<RedAnswer>({
+    into: TEXT,
+    repo: TEXT.required(),
+    changes: Joi.array()
+      .items(Joi.object<RedChange>({ sha256: TEXT.required(), was: TEXT.required() }))
+      .required(),
+  }),
 });
 
 /** The ask record in `file`; a throw names the file when it is not an ask's shape. */
@@ -3997,6 +4297,15 @@ const shapedAsk = (file: string): AskRecord | null => {
     return null;
   }
 };
+
+/** Every ask of session `s` whose record has its shape. */
+function asksOf(root: string, s: string): AskRecord[] {
+  const dir = join(root, s, 'asks');
+  return (existsSync(dir) ? readdirSync(dir) : []).flatMap((f) => {
+    const a = f.endsWith('.json') ? shapedAsk(join(dir, f)) : null;
+    return a ? [a] : [];
+  });
+}
 
 export interface AskResult {
   ask: string;
@@ -4089,7 +4398,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 export function signedText(s: string, id: string, a: AskRecord): string {
   const pins = (a.pins ?? []).map((p) => [p.pane, p.name, p.path, p.file, p.sha256]);
   const own = [s, id, a.challenge, a.action, a.title, a.detail, a.expires, pins];
-  const said = a.do ? [...own, a.do] : own;
+  const said = [...own, ...(a.do ? [a.do] : []), ...(a.red ? [{ red: a.red }] : [])];
   return createHash('sha256').update(JSON.stringify(said)).digest('base64url');
 }
 
@@ -4149,13 +4458,8 @@ async function approvedPins(root: string, s: string, id: string, origin: string)
   return a.pins ?? [];
 }
 
-/** The record of ask `id` once its approval holds (as `approvedPins`, whatever it approved). */
-async function approvedAsk(
-  root: string,
-  s: string,
-  id: string,
-  origin: string,
-): Promise<AskRecord> {
+/** The record of ask `id` once the user's signature holds for it and its pinned copies. */
+async function signedAsk(root: string, s: string, id: string, origin: string): Promise<AskRecord> {
   if (!RUN_ID.test(id))
     throw new UsageError(`ask id ${JSON.stringify(id)} must match ${String(RUN_ID)}`);
   const file = askFile(root, s, id);
@@ -4174,9 +4478,21 @@ async function approvedAsk(
       { cause: err },
     );
   }
-  const pins = a.pins ?? [];
-  const changed = pinsChanged(root, s, pins);
+  const changed = pinsChanged(root, s, a.pins ?? []);
   if (changed) throw new Error(`ask ${id}: ${changed}`);
+  return a;
+}
+
+/** The record of ask `id` once its approval holds (as `approvedPins`, whatever it approved). */
+async function approvedAsk(
+  root: string,
+  s: string,
+  id: string,
+  origin: string,
+): Promise<AskRecord> {
+  const a = await signedAsk(root, s, id, origin);
+  const file = askFile(root, s, id);
+  const pins = a.pins ?? [];
   for (const name of readdirSync(dirname(file))) {
     if (!name.endsWith('.json') || name === basename(file)) continue;
     const other = loadAsk(join(dirname(file), name));
@@ -4263,6 +4579,7 @@ interface AskSpec {
   /** The agent part's request, and the ask it lost to a restart and asks again (`replaced`). */
   key?: string;
   instead?: string | undefined;
+  red?: RedAnswer;
 }
 /** An ask as it was asked, in the memory of who checks its answer: never read from the files again. */
 interface HeldAsk {
@@ -4355,11 +4672,9 @@ function replaced(
   { key, instead }: Pick<AskSpec, 'key' | 'instead'>,
   end = false,
 ): HeldAsk | null {
-  const dir = join(root, s, 'asks');
-  const lost = (existsSync(dir) ? readdirSync(dir) : []).flatMap((f) => {
-    const a = f.endsWith('.json') ? shapedAsk(join(dir, f)) : null;
-    return a && (a.id === instead || (key !== undefined && a.key === key)) ? [a] : [];
-  });
+  const lost = asksOf(root, s).filter(
+    (a) => a.id === instead || (key !== undefined && a.key === key),
+  );
   if (instead !== undefined && !lost.some((a) => a.id === instead))
     throw new UsageError(`no ask ${JSON.stringify(instead)} in session ${s}`);
   for (const a of lost) {
@@ -4422,6 +4737,7 @@ export async function openAsk(root: string, s: string, o: AskSpec): Promise<Held
     state: 'pending',
     ...(pins.length ? { pins } : {}),
     ...(o.actions ? { do: o.actions } : {}),
+    ...(o.red ? { red: o.red } : {}),
     passkeys: snapshot.map((k) => k.id),
     commits: commitsOf(session),
     ...(o.key === undefined ? {} : { key: o.key }),
@@ -4436,8 +4752,150 @@ export async function openAsk(root: string, s: string, o: AskSpec): Promise<Held
   return { rec, snapshot };
 }
 
+/**
+ * What the newest `tw red` of repo `name` proved of `work`: of this content and this base; null when there
+ * is none. Its names are as the guard left them.
+ */
+function checkedRed(
+  root: string,
+  s: string,
+  { repo, commit, base }: { repo: Repo; commit: string; base: string },
+  work: ReturnType<typeof readWork>,
+) {
+  const wanted = { repo: repo.name, tree: treeOf(repo, commit), base };
+  const run = doneRuns(root, s).findLast(
+    (x) =>
+      x.chain === CHAIN.RED &&
+      Object.entries(wanted).every(([key, value]) => field(x.output, key) === value),
+  );
+  return provedOf(run?.output, work);
+}
+
+/** How many tests that pass on the old code, by the agent's reason, a request names. */
+const MAX_KEPT_NAMED = 50;
+/**
+ * What `tw red` proved of `commit`, as the user reads it in a request to let it out. Throws, with the next
+ * command, when it was not checked as it is now (content and base), when the user said no to a changed
+ * older test, or when it is not proven and there is no `reason`.
+ */
+async function provenFor(
+  root: string,
+  s: string,
+  repo: Repo,
+  {
+    commit,
+    reason,
+    origin,
+    ...going
+  }: Going & { commit: string; reason?: string | undefined; origin: string },
+): Promise<string> {
+  const { name, path } = repo;
+  const at = `${name} at ${commit.slice(0, SHORT_SHA)}`;
+  const says = (text: string, branch?: string) =>
+    `**What \`tw red\` says of ${at}${branch === undefined ? '' : `, compared with ${branch}`}:** ${text}`;
+  const unknown =
+    'problem' in requestBase(repo, commit, going) ? nothingIn(path, commit) : undefined;
+  if (unknown !== undefined) return says(`nothing was proven: ${unknown}`);
+  const { base, branch } = redBase(repo, commit, going);
+  // `tw red` knows neither branch of the actions: it is told when it would compare with another one.
+  const plain = requestBase(repo, commit);
+  const same = 'branch' in plain && plain.branch === branch;
+  const into = same ? '' : ` --into ${shellWord(branch.replace(/^origin\//, ''))}`;
+  const red = `tw red ${s} ${name}${into}`;
+  const work = readWork(path, base, commit);
+  if (work.nothing !== undefined) return says(`nothing was proven: ${work.nothing}`, branch);
+  const kept = checkedRed(root, s, { repo, commit, base }, work);
+  if (!kept)
+    throw new Error(
+      `not asked: ${at} was not checked as it is now, compared with ${branch}. Check it out and run ${red}, then ask again; a reason does not stand in for that`,
+    );
+  const decided = await decidedOlder(root, s, name, olderOf(work, kept.stopped), origin);
+  // The names as the guard left them; the answer as it is now, not as it was when it was checked.
+  const older = decided.map((x, i) => {
+    const { path: where = '', name: test } = kept.older[i] ?? {};
+    return { ...x, path: where, ...(test === undefined ? {} : { name: test }) };
+  });
+  const { ok, result } = redResult({ ...work, older, around: kept.around }, kept, false);
+  const answers = new Set(decided.map((x) => x.decided));
+  if (answers.has('no'))
+    throw new Error(
+      `not asked: ${at}: ${result.text}. Put that test back, or ask the user again with ${red}; no reason changes their no`,
+    );
+  if ((!ok || !work.tests.length) && reason === undefined)
+    throw new Error(
+      `not asked: ${at}: ${result.text}. ${answers.has(undefined) ? `The user decides on the older tests: ${red} asks them. ` : ''}Put it right and run ${red}, or say why it may go as it is: "reason" on the push or open action of tw ask ${s} --do <actions.json>`,
+    );
+  const before = keptTests(kept);
+  const why = before.length
+    ? `\n\nThese tests pass on the old code too: ${namesOf(before, MAX_KEPT_NAMED)}. Claude's reason why that is right: ${(kept.keeps ?? '').replace(/\s+/g, ' ').trim()}`
+    : '';
+  return says(result.text, branch) + why;
+}
+
+/**
+ * `provenFor` each commit that ask `o` lets out: those its typed actions push or open a request for, and
+ * for a request's text (`mr` with pane `mr-<repo>`) the one its repo is at. What is asked in free words
+ * alone is refused: nothing says what it pushes, or opens a request for.
+ */
+async function proofs(
+  root: string,
+  s: string,
+  o: Pick<AskSpec, 'action' | 'actions' | 'pins'>,
+  origin: string,
+): Promise<string[]> {
+  const byHand = (list: string, then: string) =>
+    new UsageError(
+      `--action ${o.action} says in free words what tw can't check: ask with tw ask ${s} --do <actions.json>, which has [${list}]; tw do then ${then}`,
+    );
+  if (o.action === ASK_ACTION.PUSH && !o.actions)
+    throw byHand('{"do":"push","repo":"<repo>","branch":"<branch>"}', 'pushes it');
+  const { repos } = loadSession(root, s);
+  const out = new Map<
+    string,
+    Going & { repo: Repo; commit: string; reason?: string | undefined }
+  >();
+  for (const { repo, commit, branch: to, ...a } of o.actions ?? []) {
+    if (commit === undefined) continue;
+    const beside = (o.actions ?? []).filter((x) => x.repo === repo && x.commit === commit);
+    // A push beside the request that is opened from it goes where that goes.
+    const into = a.into ?? beside.find((x) => x.do === 'open' && x.branch === to)?.into;
+    // ponytail: with two pushes of one commit, a reason on one counts for both. It is shown, by the first.
+    const reason = a.reason ?? beside.find((x) => x.reason !== undefined)?.reason;
+    const isPushed = beside.some((x) => x.do === 'push' && x.branch === to);
+    const going = { to: isPushed ? to : undefined, into };
+    out.set(json([repo, commit, going]), {
+      ...{ repo: repoFor(repos, { do: a.do, repo }), commit, reason },
+      ...going,
+    });
+  }
+  const asked = new Set([...out.values()].map((x) => x.repo.name));
+  const texts = (o.action === ASK_ACTION.MR ? (o.pins ?? []) : []).flatMap((ref) => {
+    const { name } = localPane(root, s, ref, '--pin');
+    return repos.filter((x) => name === `${MR_PANE}${x.name}`);
+  });
+  if (o.action === ASK_ACTION.MR && !asked.size && !texts.length)
+    throw byHand(
+      '{"do":"open","repo":"<repo>","branch":"<branch>","into":"<branch>","title":"<title>","pin":"<n>.<pane>"}',
+      `opens it. Or pin the text tw mr wrote: --pin <n>.${MR_PANE}<repo>`,
+    );
+  for (const repo of texts) {
+    if (asked.has(repo.name)) continue;
+    const commit = gitSays(repo.path, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+    out.set(repo.name, { repo, commit });
+  }
+  const said: string[] = [];
+  for (const { repo, ...x } of out.values())
+    said.push(await provenFor(root, s, repo, { ...x, origin }));
+  return [...new Set(said)];
+}
+
 /** What `tw ask --do <file>` asks: `actions`, their panes pinned with them, and the detail that says them. */
-function askDo(root: string, s: string, actions: Action[], detail: string, pins: string[]) {
+async function askDo(
+  root: string,
+  s: string,
+  { do: actions, detail, pins = [], ...o }: AskText & { do: Action[] },
+  origin: string,
+) {
   const session = loadSession(root, s);
   checkPlanned(actions, session.repos);
   const texts = actions.flatMap((a) => a.pin ?? []);
@@ -4450,27 +4908,42 @@ function askDo(root: string, s: string, actions: Action[], detail: string, pins:
       : repo && obeyed(repo, text);
     if (wrong) throw new Error(`${a.pin}: ${wrong}`);
   }
-  const said = sayActions(actions, session.repos);
-  return {
-    actions,
-    action: { push: 'push', open: 'mr', comment: 'comment', close: 'close', edit: 'other' }[
-      actions[0]?.do ?? 'edit'
-    ],
-    detail: detail.trim() ? `${detail.trim()}\n\n${said}` : said,
+  const typed = { push: 'push', open: 'mr', comment: 'comment', close: 'close', edit: 'other' }[
+    actions[0]?.do ?? 'edit'
+  ];
+  const spec = {
+    ...{ actions, title: o.title, action: o.action ?? typed },
     pins: [...new Set([...pins, ...texts])],
   };
+  const said = [...(await proofs(root, s, spec, origin)), sayActions(actions, session.repos)];
+  return { ...spec, detail: [detail.trim(), ...said].filter(Boolean).join('\n\n') };
 }
 
 /** What `tw ask --again` asks: expired approval `o.again` as it was; a throw when it would not be that now. */
-function askAgain(root: string, s: string, o: { again: string; do?: Action[]; re?: string }) {
+async function askAgain(
+  root: string,
+  s: string,
+  o: { again: string; do?: Action[]; re?: string },
+  origin: string,
+) {
   const old = askOf(root, s, o.again);
-  const why = whyNotAgain(root, s, old) ?? whyNotDo(root, s, old, o.do);
+  const pinned = old.pins?.map((p) => p.pane);
+  /** The user signs the text as it was, so what it says of the proof must be so still. */
+  const unproven = async () => {
+    const { action, do: actions } = old;
+    const said = await proofs(root, s, { action, actions, pins: pinned }, origin);
+    if (actions) said.push(sayActions(actions, loadSession(root, s).repos));
+    return old.detail.endsWith(said.join('\n\n'))
+      ? null
+      : 'what tw red says of its commit changed since it was asked';
+  };
+  const why = whyNotAgain(root, s, old) ?? whyNotDo(root, s, old, o.do) ?? (await unproven());
   if (why !== null)
     throw new Error(
       `not asked again: ${why}. When it is still needed, ask anew: tw ask ${s} --action ${old.action} …${o.re === undefined ? '' : `. Say so: tw send ${s} "<why>" --re ${o.re}`}`,
     );
   const { action, title, detail, pins } = old;
-  return { action, title, detail, pins: pins?.map((p) => p.pane), same: pins, actions: old.do };
+  return { action, title, detail, pins: pinned, same: pins, actions: old.do };
 }
 
 /** What a request for an approval says beside its text. */
@@ -4515,6 +4988,76 @@ function askLesson(root: string, id: string) {
     same: [{ pane: at, sha256: sha256(text) }],
   };
   return { s, open: (o: AskRequest) => openAsk(root, s, { ...spec, ...o }) };
+}
+
+const olderPane = (repo: string) => `older-${repo}`;
+/**
+ * What `tw red` asks when a commit changed older tests: the user's yes to each change that has none, old
+ * and new side by side in a pinned pane. The texts are read from git here, and from the last check which
+ * tests did not run. A text the guard holds is not
+ * shown: the card says so and how the user reads it in a terminal, and the answer covers it too.
+ */
+async function askOlder(
+  root: string,
+  s: string,
+  name: string,
+  { origin, into, ...o }: AskRequest & { origin: string; into?: string | undefined },
+): Promise<HeldAsk> {
+  const { repo, commit, base, branch } = redTarget(root, s, name, into);
+  const work = readWork(repo.path, base, commit);
+  const stopped = checkedRed(root, s, { repo, commit, base }, work)?.stopped ?? [];
+  const all = olderOf(work, stopped);
+  const waits = (await decidedOlder(root, s, name, all, origin)).map((x) => x.decided !== 'yes');
+  const older = all.filter((_x, i) => waits[i]);
+  const changes = changesOf(name, all).filter((_x, i) => waits[i]);
+  if (!older.length || work.nothing !== undefined)
+    throw new Error(
+      `nothing was asked: no changed older test of ${name} waits for the user at ${commit.slice(0, SHORT_SHA)}`,
+    );
+  const texts = older.map(olderText);
+  const { run, results } = await guard(root, s, 'out', 'red', [
+    ...texts,
+    ...older.map((x) => x.path),
+  ]);
+  const range = [base, commit].map((sha) => sha.slice(0, SHORT_SHA)).join(' ');
+  /** How the user reads change `i` whole. */
+  const read = (i: number) => {
+    const [path, passed] = [older[i]?.path ?? '', results[texts.length + i]];
+    const only = passed?.ok && passed.text === path ? ` -- ${shellWord(path)}` : '';
+    return `Read it in a terminal:\n\n\`\`\`\`sh\ngit -C ${shellWord(repo.path)} diff ${range}${only}\n\`\`\`\``;
+  };
+  const write = async (shown: readonly (string | null)[]) => {
+    const parts = texts.map((text, i) => {
+      const is = shown[i] ?? '**Not shown: the guard holds its text.**';
+      if (is === text) return `## ${String(i + 1)}\n\n${is}`;
+      const cut =
+        shown[i] == null ? '' : '**Not all of it is shown: the guard took something out.** ';
+      return `## ${String(i + 1)}\n\n${is}\n\n${cut}${read(i)}`;
+    });
+    const md = [`# Older tests of ${name}: before and after`, ...parts].join('\n\n');
+    const { n } = newWindow(root, s, RUNS_WINDOW);
+    let clean = '';
+    await splitWindow(root, s, n, olderPane(name), 'md', `${md}\n`, (text) => (clean = text));
+    return { pane: `${String(n)}.${olderPane(name)}`, sha256: sha256(clean) };
+  };
+  const failed = results.find((r) => r.failed);
+  if (failed) passedOut({ run, results: [failed] });
+  // Each passed alone; what is held only beside the others is not shown either.
+  const pin = await write(results.map((r) => (r.ok ? r.text : null))).catch((err: unknown) => {
+    if (!(err instanceof HeldError)) throw err;
+    return write([]);
+  });
+  const many =
+    older.length === 1 ? 'a changed older test' : `${String(older.length)} changed older tests`;
+  return openAsk(root, s, {
+    action: ASK_ACTION.OTHER,
+    title: `Accept ${many} of ${name}`,
+    detail: `Commit ${commit.slice(0, SHORT_SHA)} of ${name} changes what tests from before expect, compared with ${branch}. The pinned text has each change, before and after.\n\nApprove accepts just these changes, in later commits too. Decline: the tests are put back, or you are asked again.`,
+    pins: [pin.pane],
+    same: [pin],
+    red: { repo: name, ...(into === undefined ? {} : { into }), changes },
+    ...o,
+  });
 }
 
 /** The steps approval `rec` showed, while they are still just the ones to confirm; null once they changed. */
@@ -5503,46 +6046,6 @@ async function dirtyPaths(repo: string): Promise<Map<string, boolean> | string> 
     }
   }
   return dirty;
-}
-
-const REMOTE_REFS = 'refs/remotes/';
-
-/** What git prints in `repo`; a throw with its words when it fails, unless `no` is its exit code for "none". */
-function gitSays(repo: string, args: string[], no = 0): string {
-  const p = git(repo, args);
-  if (p.code !== 0 && p.code !== no)
-    throw new Error(p.err || `git ${args[0] ?? ''}: exit ${String(p.code)}`);
-  return p.out;
-}
-
-/**
- * The branch a repo's MR goes into, as `origin/<branch>`: the remote branch the session pinned the
- * repo to; else (pinned at a sha, or that branch is gone) the remote's default branch, or its only
- * one here. Null when none of them is known.
- */
-function mrBase(repo: Repo): string | null {
-  const ref = repo.ref.replace(REMOTE_REFS, '');
-  const known = gitSays(repo.path, ['for-each-ref', '--format=%(refname) %(symref)', REMOTE_REFS])
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => l.replaceAll(REMOTE_REFS, '').split(' '));
-  const branches = known.flatMap(([name, target]) => (name && !target ? [name] : []));
-  if (branches.includes(ref)) return ref;
-  const head = known.find(([name]) => name === 'origin/HEAD')?.[1];
-  if (head && branches.includes(head)) return head;
-  const origin = branches.filter((b) => b.startsWith('origin/'));
-  return origin.length === 1 ? (origin[0] ?? null) : null;
-}
-
-/** What to compare a repo's work tree with: `rev`, and for `mr` the branch it comes from. */
-type Base = { rev: string; branch?: string } | { problem: RepoNote };
-
-/** HEAD, or for `mr` the merge-base of HEAD and the repo's own `mrBase`. Throws what git says when it can't read it. */
-function baseOf(repo: Repo, base: 'HEAD' | 'mr'): Base {
-  if (base === 'HEAD') return { rev: 'HEAD' };
-  const branch = mrBase(repo);
-  const rev = branch && gitSays(repo.path, ['merge-base', 'HEAD', branch], 1).trim();
-  return rev ? { rev, branch } : { problem: noBaseOf(repo, branch) };
 }
 
 /** The paths that differ from `rev` in the work tree: [path, untracked]. Throws what git says when it can't read it. */
@@ -6643,6 +7146,8 @@ export const AGENT_RUN = {
   LADDER: 'start-ladder',
   /** `chain: deploy`. The addresses of dev come from the app. */
   DEPLOY: 'start-deploy',
+  /** `chain: red`. What is run comes from git, read by the app. */
+  RED: 'start-red',
   /** `chain: collect`. The app pins the repos; the issues come with its report. */
   COLLECT: 'start-collect',
   /** `assets`: an image a collect wants. */
@@ -6723,6 +7228,7 @@ export const MAY: Readonly<Record<CallerKind, readonly PostAction[]>> = {
     AGENT_RUN.STEP,
     AGENT_RUN.LADDER,
     AGENT_RUN.DEPLOY,
+    AGENT_RUN.RED,
     AGENT_RUN.COLLECT,
     AGENT_RUN.ASSET,
     AGENT_RUN.SHOT,
@@ -6779,6 +7285,7 @@ const POST_ACTION_TEXT: Readonly<Record<PostAction, string>> = {
   [AGENT_RUN.STEP]: 'start a step',
   [AGENT_RUN.LADDER]: 'start a ladder',
   [AGENT_RUN.DEPLOY]: 'wait for a deployment',
+  [AGENT_RUN.RED]: 'check the new tests on the old code',
   [AGENT_RUN.COLLECT]: 'collect issues',
   [AGENT_RUN.ASSET]: 'add an issue’s image',
   [AGENT_RUN.SHOT]: 'add a screenshot',
@@ -7351,6 +7858,14 @@ const RUN_STARTS = {
     { apps: WANTED.required(), minutes: Joi.number().required(), re: TEXT, pid: PID },
     ({ root, s }, b) => startDeploy(root, s, b),
   ),
+  [AGENT_RUN.RED]: act<{ repo: string; keeps?: string; into?: string; pid: number }>(
+    SHORT_BODY,
+    {
+      ...{ repo: NEEDED, into: NEEDED.optional(), pid: PID },
+      keeps: TEXT.pattern(/\S/).max(MAX_FAILED_CHARS),
+    },
+    ({ root, s }, b) => startRed(root, s, b),
+  ),
   [AGENT_RUN.COLLECT]: act<CollectSpec & { pid: number }>(
     TEXT_BODY,
     {
@@ -7410,10 +7925,11 @@ type AskForm = AskBody & {
 };
 /**
  * The forms of `POST /api/s/:s/asks`: the agent's own words; typed actions (`do`), which the app says
- * under them; an expired approval `again`, whose text is the record's; the `steps` a resume brought, whose
+ * under them; an expired approval `again`, whose text is the record's; the changed older tests of a repo
+ * (`red`), whose text is git's; the `steps` a resume brought, whose
  * text is the app's. `POST /api/asks` (`s` is '') has one, a `lesson` to file. A field of another form is a 400.
  */
-function askForm(root: string, s: string, raw: Record<string, unknown>): AskForm {
+function askForm(root: string, s: string, raw: Record<string, unknown>, origin: string): AskForm {
   const read = <T>(fields: Joi.PartialSchemaMap<T>) =>
     onlyFields<AskBody & T>({ ...ASK_FIELDS, ...fields } as Joi.PartialSchemaMap<AskBody & T>, raw);
   if (!s) {
@@ -7422,20 +7938,34 @@ function askForm(root: string, s: string, raw: Record<string, unknown>): AskForm
   }
   if ('again' in raw) {
     const o = read<{ again: string; do?: Action[] }>({ again: NEEDED, do: ACTIONS_SCHEMA });
-    notSteps(askOf(root, s, o.again).action);
+    const old = askOf(root, s, o.again);
+    notSteps(old.action);
+    const { red } = old;
+    if (red) {
+      const state = askState(old);
+      if (state !== ASK_STATE.EXPIRED)
+        throw new Error(`not asked again: approval ${old.id} is ${state}, not expired`);
+      return {
+        ...o,
+        open: (more) => askOlder(root, s, red.repo, { ...more, origin, into: red.into }),
+      };
+    }
     return {
       ...o,
-      open: (more) => openAsk(root, s, { ...askAgain(root, s, o), exact: true, ...more }),
+      open: async (more) =>
+        openAsk(root, s, { ...(await askAgain(root, s, o, origin)), exact: true, ...more }),
     };
+  }
+  if ('red' in raw) {
+    const o = read<{ red: string; into?: string }>({ red: NEEDED, into: NEEDED.optional() });
+    const { into } = o;
+    return { ...o, open: (more) => askOlder(root, s, o.red, { ...more, origin, into }) };
   }
   if ('do' in raw) {
     const o = read<AskText & { do: Action[] }>({ ...TEXT_FIELDS, do: ACTIONS_SCHEMA });
     notSteps(o.action);
-    const open = (more: AskRequest) => {
-      const typed = askDo(root, s, o.do, o.detail, o.pins ?? []);
-      const { title, action = typed.action } = o;
-      return openAsk(root, s, { ...typed, action, title, exact: true, ...more });
-    };
+    const open = async (more: AskRequest) =>
+      openAsk(root, s, { ...(await askDo(root, s, o, origin)), exact: true, ...more });
     return { ...o, open };
   }
   if (raw.action === ASK_ACTION.STEPS && !('title' in raw)) {
@@ -7445,7 +7975,11 @@ function askForm(root: string, s: string, raw: Record<string, unknown>): AskForm
   const o = read<AskText>({ ...TEXT_FIELDS, action: NEEDED });
   notSteps(o.action);
   const { action = '', title, detail, pins } = o;
-  return { ...o, open: (more) => openAsk(root, s, { action, title, detail, pins, ...more }) };
+  const open = async (more: AskRequest) => {
+    const said = [detail, ...(await proofs(root, s, { action, pins }, origin))].filter(Boolean);
+    return openAsk(root, s, { action, title, detail: said.join('\n\n'), pins, ...more });
+  };
+  return { ...o, open };
 }
 function notSteps(action?: string): void {
   if (action === ASK_ACTION.STEPS)
@@ -10180,7 +10714,7 @@ export function startServer(opts: {
       return fail(HTTP.BAD_REQUEST, 'the body is not a JSON object');
     return { body, bytes: sent.byteLength };
   };
-  /** `runs`: a step, a ladder, a rung, a deploy or a collect starts (`RUN_STARTS`); the command comes from here alone. */
+  /** `runs`: a step, a ladder, a rung, a deploy, a red or a collect starts (`RUN_STARTS`); the command comes from here alone. */
   const runPost = async (req: Request, s: string, caller: Caller): Promise<Response> => {
     const sent = agentBody(req, caller, AGENT_RUN.STEP);
     if (sent instanceof Response) return sent;
@@ -10189,6 +10723,7 @@ export function startServer(opts: {
       [CHAIN.RUN]: AGENT_RUN.STEP,
       [CHAIN.LADDER]: AGENT_RUN.LADDER,
       [CHAIN.DEPLOY]: AGENT_RUN.DEPLOY,
+      [CHAIN.RED]: AGENT_RUN.RED,
       [CHAIN.COLLECT]: AGENT_RUN.COLLECT,
     }[String(chain)];
     if (!action) return fail(HTTP.BAD_REQUEST, `unknown chain ${JSON.stringify(chain)}`);
@@ -10234,7 +10769,7 @@ export function startServer(opts: {
     const job = `${s}.${id}${'images' in over ? '.images' : ''}`;
     if (jobs.has(job)) return inTime(job, srv, req);
     const work = async () => {
-      const done = await endedRun(root, s, id, over);
+      const done = await endedRun(root, s, id, { end: over, origin: webOrigin() });
       if ('wants' in done) return done;
       const routed = done.chain === CHAIN.COLLECT && done.ok && field(done.input, 'template');
       return { ...agentRun(done), ...(routed ? { route: routeOf(root, s)?.lines } : {}) };
@@ -10304,7 +10839,7 @@ export function startServer(opts: {
     if (jobs.has(job)) return inTime(job, srv, req);
     const work = async () => {
       if (path) checkId(path);
-      const form = askForm(root, path, sent.body);
+      const form = askForm(root, path, sent.body, webOrigin());
       const { key, re, minutes = ASK_MINUTES, instead, s = path, open } = form;
       if (re !== undefined) ackTarget(root, s, re, ACK.WORKING);
       if (instead !== undefined && heldAsks.has(`${s}/${instead}`))
@@ -10313,7 +10848,11 @@ export function startServer(opts: {
       const known =
         [...heldAsks.values()].find((x) => x.rec.key === key) ??
         replaced(root, s, { key, instead });
-      const held = known ?? (await open({ key, instead, minutes }));
+      const held =
+        known ??
+        (await open({ key, instead, minutes }).catch((err: unknown) => {
+          throw forOlder(req.headers.get(AGENT_HEADER.CONTRACT), err);
+        }));
       if (held === null) return { result: { confirmed: [] } }; // no step waits for the user
       if (re !== undefined)
         chat(root, s, { from: FROM.CLAUDE, kind: CHAT_KIND.ACK, re, state: ACK.DONE });

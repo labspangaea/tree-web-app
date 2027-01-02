@@ -554,18 +554,20 @@ const ALLOWED_EMAIL = /^(?:no-?reply@|.*@users\.noreply\.)/i;
 const OWN_ID =
   '(?<![\\w-])(?:m-)?20\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])-(?:[01]\\d|2[0-3])[0-5]\\d[0-5]\\d-[0-9a-f]{4}(?![\\w-])';
 const OWN_DIGEST = '"(?:sha|sha256|head|target|commit)": ?"(?:[0-9a-f]{40}|[0-9a-f]{64})"';
+/** A whole commit as `sayActions` writes it in a request to push or to open. */
+const OWN_COMMIT = '(?:Push commit |\\(at )`[0-9a-f]{40}`';
 const PHONE = '(?<![\\d+])(?:\\+?62[\\s.-]?|0)8[1-9](?:[\\s.-]?\\d){6,10}(?!\\d)';
 
 /** Tells a phone number from an own token, which the phone rule matches too. */
 const PHONE_ALONE = new RegExp(`^${PHONE}$`);
 
 const PII_RULES: Rule[] = [
-  ['nik', /(?<!\d)\d{16}(?!\d)/g, (m) => (isNik(m) ? null : m)],
+  ['nik', new RegExp(`${OWN_COMMIT}|(?<!\\d)\\d{16}(?!\\d)`, 'g'), (m) => (isNik(m) ? null : m)],
   ['npwp', /\b\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3}\b/g],
   [
     'phone',
     // An own token matches first, whole, and stays: no match can then start inside it.
-    new RegExp(`${OWN_ID}|${OWN_DIGEST}|${PHONE}`, 'g'),
+    new RegExp(`${OWN_ID}|${OWN_DIGEST}|${OWN_COMMIT}|${PHONE}`, 'g'),
     (m) => (PHONE_ALONE.test(m) ? null : m),
   ],
   [

@@ -77,6 +77,14 @@ describe('the shipped templates', () => {
     ]);
   });
 
+  it('the one for a fix names the check of its new tests, before the request to merge', () => {
+    const fix = all.find((t) => t.name === 'issue');
+    const at =
+      fix?.windows.findIndex((w) => `${w.does} ${w.panes.join()}`.includes('tw red')) ?? -1;
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(fix?.windows.findIndex((w) => w.name === 'ship') ?? 0);
+  });
+
   it('given something to build, the wanted behaviour is agreed on after the plan, before any run', () => {
     const windows = all.find((t) => t.name === 'issue')?.windows ?? [];
     const names = windows.map((w) => w.name);

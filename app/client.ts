@@ -261,6 +261,8 @@ export interface AskView {
   again: boolean;
   /** The pinned copies it covers, as they are now. */
   pins?: AskPin[];
+  /** It is about changed older tests (`tw red`): its pinned copy is shown, and posted nowhere. */
+  red?: { repo: string };
 }
 /** A pinned copy of an approval as it is now: its HTML as the server rendered it (`matches`: still as asked). */
 export interface AskPin {
@@ -386,6 +388,7 @@ export const isAskView = isShape<AskView>({
       isShape<AskPin>({ pane: isString, sha256: isString, matches: isBoolean, html: isString }),
     ),
   ),
+  red: opt(isShape<NonNullable<AskView['red']>>({ repo: isString })),
 });
 /** POST asks/:id/answer's answer. */
 export const isAnswered = isShape<{ ask: string; state: AskView['state'] }>({
@@ -439,8 +442,8 @@ export const isPasskeyOptions = isShape<PasskeyOptions>({
 
 // ---- an approval's pinned copies ----------------------------------------------------------------
 
-const PIN_SHOW = 'Show what will be posted';
-const PIN_HIDE = 'Hide what will be posted';
+const POSTED = 'what will be posted';
+const COMPARED = 'before and after';
 let pinWarnIds = 0;
 
 /** An approval's text, and which pinned copies are still as asked: a card is drawn again when this changes. */
@@ -456,7 +459,7 @@ export const askSig = (a: AskView | null | undefined) =>
  * aria-describedby ('' while every copy is as asked).
  */
 export function pinFolds(
-  pins: readonly AskPin[],
+  { pins = [], red }: AskView,
   body: (html: string) => Node,
   was?: ParentNode | null,
 ) {
@@ -466,8 +469,9 @@ export function pinFolds(
     ),
   );
   const warns: string[] = [];
+  const labelOf = (shows: boolean) => `${shows ? 'Hide' : 'Show'} ${red ? COMPARED : POSTED}`;
   const folds = pins.map((p) => {
-    const label = h('span', { class: 'pin-l' }, open.has(p.pane) ? PIN_HIDE : PIN_SHOW);
+    const label = h('span', { class: 'pin-l' }, labelOf(open.has(p.pane)));
     const warn = p.matches
       ? null
       : h(
@@ -483,7 +487,7 @@ export function pinFolds(
         'data-pane': p.pane,
         'data-changed': !p.matches,
         open: open.has(p.pane),
-        ontoggle: (e) => (label.textContent = e.currentTarget.open ? PIN_HIDE : PIN_SHOW),
+        ontoggle: (e) => (label.textContent = labelOf(e.currentTarget.open)),
       },
       h('summary', {}, label, h('code', { class: 'pin-n' }, p.pane), warn),
       h('div', { class: 'md' }, body(p.html)),

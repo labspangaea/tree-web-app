@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CODE, codeOf, contractMisfit, exitOf, pickContract } from '../shared/contract';
+import { CODE, CONTRACT, codeOf, contractMisfit, exitOf, pickContract } from '../shared/contract';
 
 const ROOT = join(import.meta.dir, '..');
 
@@ -67,6 +67,12 @@ describe('the versions', () => {
       [[], ['1.0'], null],
     ] as const)
       expect([serves, needs, pickContract(serves, needs)]).toEqual([serves, needs, picked]);
+  });
+
+  it('a plugin that knows `red` and one from before it can both ask this app', () => {
+    expect(pickContract([CONTRACT], ['1.1'])).toBe('1.1');
+    expect(pickContract([CONTRACT], ['1.0'])).toBe('1.0');
+    expect(pickContract(['1.0'], ['1.1', '1.0'])).toBe('1.0');
   });
 
   it('says which of the two to update', () => {

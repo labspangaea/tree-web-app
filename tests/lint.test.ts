@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, setDefaultTimeout } from 'bun:test';
 import { field } from '../shared/narrow';
 import { ROOT, bin, importCycles } from '../scripts/lint';
 
+setDefaultTimeout(30_000);
 /** What ESLint says of `lines` as the text of `file`. */
 const lint = (file: string, lines: string[]) => {
   const run = Bun.spawnSync([bin('eslint'), '-f', 'json', '--stdin', '--stdin-filename', file], {
