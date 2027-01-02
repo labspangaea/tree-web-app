@@ -186,6 +186,7 @@ const ROUTES: Row[] = [
   },
   { cond: "what === 'passkey' && n === 1", name: R.PASSKEY, path: s('passkey'), ...BELL },
   { cond: "what === 'store' && n === 1", name: R.CODE, path: s('store'), ...PAGE_ONLY },
+  { cond: "what === 'close' && n === 1", name: R.CODE, path: s('close'), ...PAGE_ONLY },
   { cond: "what === 'asks' && n === 2", name: R.ASK, path: s('asks/bad'), ...BELL, agent: true },
   {
     cond: "ofAgent && seg.length === SESSION_SEGS + 2 && seg[1] === 's' && seg[SESSION_SEGS] === 'asks'",
@@ -336,6 +337,10 @@ const ROUTES: Row[] = [
     path: '/api/s/x-9/close',
     body: {},
     ...PAGE_ONLY,
+  },
+  {
+    cond: "what === 'close' && n === 2 && a === 'challenge'",
+    ...{ name: P.CLOSE, path: s('close/challenge'), body: {}, ...PAGE_ONLY },
   },
   { cond: "what === 'guard' && n === 1", name: P.GUARD, path: s('guard'), body: {}, ...PAGE_ONLY },
   {

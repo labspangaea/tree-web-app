@@ -4982,6 +4982,143 @@ async (page) => {
     },
   );
 
+  // Save, comment and close. The fixture's store is a path on this machine, so the server says why there
+  // is no comment; then its answers are put in here (a store with a web address, two issues), and a CDP
+  // virtual authenticator with a key of its own signs in place of Touch ID.
+  await check(
+    'The close prompt says why there is no comment when the store has no web address. With one it shows the comment as its readers will see it, its issues, that a public one\'s readers can\'t open the link, that it can\'t tell for one it can\'t read, and the store whose readers can; c asks for the passkey and posts the text shown, then the signed close; an issue that got none is named with why in the prompt, which stays with Done alone, focused; s still saves without a comment',
+    async () => {
+      const textOf = () =>
+        page.evaluate(() => {
+          const el = document.querySelector('#kill-comment');
+          return el && !el.hidden ? el.innerText.replace(/\s+/g, ' ').trim() : '';
+        });
+      await open();
+      await askToClose();
+      const none = await until(async () => {
+        const text = await textOf();
+        return { ok: /No comment on its issues: .*no web address/.test(text), text, ...(await closePrompt()) };
+      });
+      await page.keyboard.press('Escape');
+      await promptGone(page, 5000);
+      const posts = [];
+      const reply = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      const text = `<!-- tree-web:session ${s} -->\n\nThe tree-web session **${s}** about this issue was saved on {time}: [open the save]({link}). Only people with access to the session store can open it.`;
+      const store = 'https://github.com/acme/tw-sessions';
+      const issues = [
+        { ref: 'app#7', url: 'https://github.com/acme/demo/issues/7', public: true },
+        { ref: 'web#3', url: 'https://gitlab.example.com/g/web/-/issues/3', public: null },
+      ];
+      const closeRoute = `**/api/s/${s}/close`;
+      const challengeRoute = `**/api/s/${s}/close/challenge`;
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+        options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+      });
+      const { id, idUrl, pkcs8 } = await page.evaluate(async () => {
+        const b64 = (x) => btoa(String.fromCharCode(...new Uint8Array(x)));
+        const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+        const id = b64(crypto.getRandomValues(new Uint8Array(16)));
+        return {
+          id,
+          idUrl: id.replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', ''),
+          pkcs8: b64(await crypto.subtle.exportKey('pkcs8', pair.privateKey)),
+        };
+      });
+      await cdp.send('WebAuthn.addCredential', {
+        authenticatorId,
+        credential: { credentialId: id, isResidentCredential: false, rpId: 'localhost', privateKey: pkcs8, signCount: 0 },
+      });
+      await page.route(challengeRoute, (r) => {
+        posts.push({ to: 'challenge', body: JSON.parse(r.request().postData() || '{}') });
+        return reply(r, { challenge: 'Y2hhbGxlbmdl', rpId: 'localhost', allowCredentials: [{ type: 'public-key', id: idUrl }], userVerification: 'required', timeout: 60000 });
+      });
+      await page.route(closeRoute, (r) => {
+        if (r.request().method() === 'GET') return reply(r, { why: null, comment: { text, store, issues } });
+        const body = JSON.parse(r.request().postData() || '{}');
+        posts.push({ to: 'close', body });
+        return reply(r, {
+          ok: true,
+          save: { run: '20270102-103000-0a0b', url: store },
+          ...(body.comment
+            ? { comments: [{ ref: 'app#7', url: issues[0].url, why: null }, { ref: 'web#3', url: issues[1].url, why: 'GitLab projects/g%2Fweb: Bad Gateway (HTTP 502)' }] }
+            : {}),
+        });
+      });
+      let asked, shownText, narrow, left, leftText, plain;
+      try {
+        await open();
+        await askToClose();
+        await page.locator('#kill-post:not([hidden])').waitFor({ timeout: 5000 });
+        asked = await closePrompt();
+        shownText = await textOf();
+        await shot('close-comment-prompt');
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open();
+        await askToClose();
+        await page.locator('#kill-post:not([hidden])').waitFor({ timeout: 5000 });
+        narrow = await closePrompt();
+        await shot('close-comment-prompt-390');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await open();
+        await askToClose();
+        await page.locator('#kill-post:not([hidden])').waitFor({ timeout: 5000 });
+        await page.keyboard.press('c');
+        await page.locator('#kill-err:not([hidden])').waitFor({ timeout: 10000 });
+        left = await closePrompt();
+        leftText = await textOf();
+        await shot('close-comment-missing');
+        await page.keyboard.press('n');
+        await promptGone(page, 5000);
+        await open();
+        await askToClose();
+        await page.locator('#kill-post:not([hidden])').waitFor({ timeout: 5000 });
+        await page.keyboard.press('s');
+        await promptGone(page, 10000);
+        plain = posts.at(-1);
+      } finally {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.unroute(closeRoute);
+        await page.unroute(challengeRoute);
+        await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+        await cdp.detach();
+      }
+      const [challenge, signed] = posts;
+      return {
+        passed:
+          none.ok &&
+          none.keys === 's/y/n' &&
+          none.buttons.join('|') === 'Cancel|Close without saving|Save and close' &&
+          asked.keys === 'c/s/y/n' &&
+          asked.buttons.join('|') === 'Cancel|Close without saving|Save and close|Save, comment and close' &&
+          asked.focus === 'kill-no' &&
+          asked.fits &&
+          shownText.includes(`The tree-web session ${s} about this issue was saved on (the time of this save): open the save (the link to this save). Only people with access to the session store can open it.`) &&
+          /app#7 is public: its readers can’t open the link/.test(shownText) &&
+          /Can’t tell whether web#3 is public/.test(shownText) &&
+          shownText.includes(store) &&
+          !shownText.includes('<!--') &&
+          narrow.fits &&
+          narrow.buttons.length === 4 &&
+          JSON.stringify(challenge?.body) === JSON.stringify({ text, store, issues: issues.map((i) => i.url) }) &&
+          signed?.body.save === true &&
+          signed.body.comment === true &&
+          signed.body.challenge === 'Y2hhbGxlbmdl' &&
+          typeof signed.body.assertion?.signature === 'string' &&
+          left.open &&
+          left.q === `Session ${s} is saved and closed` &&
+          /No comment on web#3: GitLab projects\/g%2Fweb: Bad Gateway \(HTTP 502\)/.test(left.err) &&
+          !/app#7/.test(left.err) &&
+          left.buttons.join('|') === 'Done' &&
+          left.focus === 'kill-no' &&
+          leftText === '' &&
+          JSON.stringify(plain) === JSON.stringify({ to: 'close', body: { save: true } }),
+        evidence: JSON.stringify({ none, asked, shownText, narrow, left, leftText, posts }),
+      };
+    },
+  );
+
   // ui-b's cards from the store: the fixture saved ui-b to a throwaway store, resumed it from
   // there (--force) and saved it again, so its chat has a ✓ resume card and a ✓ save card, its first
   // of each. A message the guard held went before the save, which left its guard record out: the
