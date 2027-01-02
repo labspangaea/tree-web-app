@@ -305,7 +305,7 @@ const STORE_CHAIN = {
   RESTORE: 'restore',
   RESUME: 'resume',
 } as const;
-const SESSIONS_DIR = 'sessions';
+export const SESSIONS_DIR = 'sessions';
 /** The folder of a save: a run id's stamp, without its random part. */
 const STAMP = /^\d{8}-\d{6}$/;
 /** How many saves of a session each profile keeps on the store's branch. */
@@ -379,7 +379,7 @@ const entries = (dir: string): Dirent[] =>
     : [];
 const stampOf = (at: string) => at.slice(0, ISO_SECOND_END).replace(/[-:]/g, '').replace('T', '-');
 /** The time a save's stamp says, in ms; NaN for one that is no time. */
-const timeOf = (stamp: string) =>
+export const timeOf = (stamp: string) =>
   Date.parse(stamp.replace(/^(....)(..)(..)-(..)(..)(..)$/, '$1-$2-$3T$4:$5:$6Z'));
 const minute = (at: unknown) => String(at).slice(0, ISO_MINUTE_END).replace('T', ' ');
 const cell = (value: unknown) =>
@@ -2713,6 +2713,10 @@ async function pushStore(dir: string, branch: string, git: GitRunner): Promise<n
   }
 }
 
+/** The commit the clone is at: once its branch is pushed, one the remote has. */
+const headOf = (dir: string, git: GitRunner) =>
+  mustClone(dir, git)('read the commit', 'rev-parse', 'HEAD');
+
 /** `tw save`'s options: the snapshot's, and git (a stand-in in tests). */
 export interface StoreSaveOptions extends SnapshotOptions {
   git?: GitRunner;
@@ -2772,7 +2776,9 @@ interface StoreSaveInput {
  * public (refused when anyone can read it), pull (`pullStore`, checking out `sessions/<s>` only,
  * which the save's `content` and `write` read), then the save chain's own steps into the clone
  * (`saveSteps`), commit (`save <s> <stamp> from <host>`) and push (`pushStore`). The output is the
- * save's report with `store: {url, branch, commit, pulled, discarded, tries}` and a `result` line:
+ * save's report with `store: {url, branch, commit, pulled, discarded, tries, head}` (`head`: a commit
+ * the remote has that holds the save, read after the push, whose rebase changes `commit`; for an
+ * unchanged session too) and a `result` line:
  * ▲ (warning) when the guard held a file, ✓ otherwise; any step that throws makes it ✗. The line
  * also says how many older saves left the branch (`pruneSaves`) and how many texts an earlier
  * resume held that the save lacks (`heldBefore`). A session
@@ -2819,7 +2825,7 @@ export function storeSave(root: string, s: string, opts: StoreSaveOptions) {
       await must('commit the save', ...who, 'commit', '-q', '--no-verify', '-m', subject);
       return {
         ...report,
-        commit: await must('read the commit', 'rev-parse', 'HEAD'),
+        commit: await headOf(dir, git),
       };
     })
     .then('push', async ({ commit, ...report }, say) => {
@@ -2830,7 +2836,7 @@ export function storeSave(root: string, s: string, opts: StoreSaveOptions) {
         say(earlier ? `${unchangedSince(report.unchanged)}${pushed}` : skippedAs(report.unchanged));
         return {
           ...report,
-          store: { ...ctx, commit, tries },
+          store: { ...ctx, commit, tries, head: await headOf(dir, git) },
           result: {
             level: LEVEL.SUCCESS,
             text: `${s} ${unchangedSince(report.unchanged)}${pushed}${heldBeforeText(report.guard.held_before)}`,
@@ -2843,7 +2849,7 @@ export function storeSave(root: string, s: string, opts: StoreSaveOptions) {
       const text = `${s} saved to ${ctx.url}${now}${prunedText(report.pruned.length)}${heldBeforeText(report.guard.held_before)}${laterText(report.later_save)}`;
       return {
         ...report,
-        store: { ...ctx, commit, tries },
+        store: { ...ctx, commit, tries, head: await headOf(dir, git) },
         result: { level: held || report.later_save ? LEVEL.WARNING : LEVEL.SUCCESS, text },
       };
     });

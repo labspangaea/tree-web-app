@@ -576,8 +576,31 @@ interface SessionStore {
   store: string | null;
   repos: RepoState[];
 }
-/** POST /api/s/:s/close: the close's chat line, and with `{save: true}` the save that came first. */
-type Closed = { ok: true; save?: { run: string; url: string } } & Partial<ChatEntry>;
+/** What a close can post on the session's issues (GET /api/s/:s/close), or why it can't. */
+interface CloseComment {
+  why: string | null;
+  comment: {
+    /** With `{time}` and `{link}`, which only the save tells, and a hidden first line. */
+    text: string;
+    store: string;
+    /** `public`: whether anyone can read it; null when its host doesn't say. */
+    issues: { ref: string; url: string; public: boolean | null }[];
+  } | null;
+}
+/** What Save, comment and close posts: the passkey's signature over the challenge for the plan shown. */
+interface SignedClose {
+  challenge: string;
+  assertion: Assertion;
+}
+/**
+ * POST /api/s/:s/close: the close's chat line, with `{save: true}` the save that came first, and with
+ * a comment each issue, `why` it has none or null.
+ */
+type Closed = {
+  ok: true;
+  save?: { run: string; url: string };
+  comments?: { ref: string; why: string | null }[];
+} & Partial<ChatEntry>;
 /** POST /api/phone/pair: a new one-time code (as tw pair), its two URLs and their QR codes (SVG). */
 interface PairStart {
   host: string;
@@ -622,7 +645,12 @@ interface Api {
   passkeyChallenge: (s: string) => Promise<PasskeyOptions>;
   passkeyRegister: (s: string, body: PasskeyRegistration) => Promise<PasskeyStatus>;
   kill: (s: string, path: string) => Promise<{ ok: true; killed: 'window' | 'pane'; path: string }>;
-  close: (s: string, save?: boolean) => Promise<Closed>;
+  close: (s: string, save?: boolean, signed?: SignedClose) => Promise<Closed>;
+  closeComment: (s: string) => Promise<CloseComment>;
+  closeChallenge: (
+    s: string,
+    shown: { text: string; store: string; issues: string[] },
+  ) => Promise<AskChallenge>;
   guardChallenge: (s: string) => Promise<AskChallenge>;
   guard: (s: string, body: GuardBody) => Promise<{ ok: true; guard: SessionGuard }>;
   phone: () => Promise<PhoneState>;
@@ -1934,6 +1962,16 @@ const isSessionStore = isShape<SessionStore>({
     }),
   ),
 });
+const isCloseComment = isShape<CloseComment>({
+  why: orNull(isString),
+  comment: orNull(
+    isShape<NonNullable<CloseComment['comment']>>({
+      text: isString,
+      store: isString,
+      issues: arrayOf(isShape({ ref: isString, url: isString, public: orNull(isBoolean) })),
+    }),
+  ),
+});
 const api: Api = {
   sessions: () => call('/api/sessions', arrayOf(isSessionInfo)),
   windows: (s) => call(`${sPath(s)}/windows`, arrayOf(isWindowInfo)),
@@ -1974,18 +2012,22 @@ const api: Api = {
   // ^B x and ^B &: a pane (`w/p`) or a window (`w`), after the dialog's Yes.
   kill: (s, path) => post(`${sPath(s)}/kill/${path.split('/').map(enc).join('/')}`, isKilled, {}),
   // ^B s, x: closes a session (its watch ends), after the dialog's Yes; saved first with `save`.
-  close: (s, save = false) =>
+  close: (s, save = false, signed) =>
     post(
       `${sPath(s)}/close`,
       both(
-        isShape<Pick<Closed, 'ok' | 'save'>>({
+        isShape<Pick<Closed, 'ok' | 'save' | 'comments'>>({
           ok: isLiteral(true),
           save: opt(isShape({ run: isString, url: isString })),
+          comments: opt(arrayOf(isShape({ ref: isString, why: orNull(isString) }))),
         }),
         isPartial(chatEntryFields),
       ),
-      save ? { save: true } : {},
+      { ...(save ? { save: true } : {}), ...(signed ? { comment: true, ...signed } : {}) },
     ),
+  // The comment a close can leave on the issues; its challenge is for the very plan the prompt showed.
+  closeComment: (s) => call(`${sPath(s)}/close`, isCloseComment),
+  closeChallenge: (s, shown) => post(`${sPath(s)}/close/challenge`, isAskChallenge, shown),
   // The guard's judge: off signs a challenge made for it with the passkey; on needs nothing.
   guardChallenge: (s) => post(`${sPath(s)}/guard/challenge`, isAskChallenge, {}),
   guard: (s, body) =>
@@ -4323,11 +4365,20 @@ function numberKey(e: KeyboardEvent): boolean {
 // comes in the chat as any run's. A ✗ save (502) stays in the prompt with its run, the session
 // open; a 409 (the store gone meanwhile) says so and asks again as with none. With no store set:
 // the prompt as before, and a line on setting one under ^B ?.
+//
+// Save, comment and close (c) comes in once GET close/ answers, which asks the issues' hosts; the other
+// buttons don't wait for it. The prompt shows the comment, its issues and who can open its link, or why
+// there is none. It signs a challenge for just that with the passkey; an issue that got no comment is
+// named in the prompt, which then stays, the session closed.
 const killDlg = $<HTMLDialogElement>('#kill')!;
 const killNo = $<HTMLButtonElement>('#kill-no')!;
 const killYes = $<HTMLButtonElement>('#kill-yes')!;
 const killSave = $<HTMLButtonElement>('#kill-save')!;
+const killPost = $<HTMLButtonElement>('#kill-post')!;
+const killComment = $('#kill-comment')!;
 const killStatus = $('#kill-status')!;
+const killQ = $('#kill-q')!;
+const killKeys = $('#kill-keys')!;
 const killWarn = $('#kill-warn')!;
 const killNote = $('#kill-note')!;
 /** The prompt's line on what goes. */
@@ -4355,6 +4406,7 @@ function killButtons(opts: { known: boolean; saving: boolean }) {
   killNo.disabled = opts.saving;
   killYes.disabled = opts.saving || !opts.known;
   killSave.disabled = opts.saving || !opts.known;
+  killPost.disabled = opts.saving || !opts.known;
   killSave.setAttribute('aria-busy', String(opts.saving));
   killDlg.setAttribute('aria-busy', String(!opts.known || opts.saving));
 }
@@ -4368,10 +4420,70 @@ function killMode(mode: 'kill' | 'close' | 'save') {
   // Beside Save and close, which keeps the session, closing without it is the plain choice.
   killYes.classList.toggle('btn-danger', !save);
   killSave.hidden = !save;
-  $('#kill-keys')!.textContent = save ? 's/y/n' : 'y/n';
+  killYes.hidden = false;
+  offerComment(null);
+  killKeys.textContent = save ? 's/y/n' : 'y/n';
   killWarn.hidden = true;
   killNote.hidden = true;
   killStatus.textContent = '';
+}
+/** The comment the prompt offers; null: none, and its button and words hidden. */
+let offered: CloseComment['comment'] = null;
+function offerComment(comment: CloseComment['comment'], ...words: Node[]) {
+  offered = comment;
+  killPost.hidden = !comment;
+  // One filled button: the last, the most the prompt can do.
+  killSave.classList.toggle('btn-solid', !comment);
+  killComment.hidden = !words.length;
+  fill(killComment, ...words);
+}
+/** A comment's text as its readers see it, its blanks in words: bold and links without their marks. */
+const commentShown = (text: string) =>
+  text
+    .replace(/^<!--.*?-->\s*/, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\[([^\]]+)\]\(\{link\}\)/, '$1 (the link to this save)')
+    .replace('{time}', '(the time of this save)');
+/** Under the save prompt: the comment Save, comment and close leaves, or why it can't (GET close/). */
+async function closeComment(s: string) {
+  const asked = killing;
+  let got: CloseComment;
+  try {
+    got = onLocalhost()
+      ? await api.closeComment(s)
+      : { why: 'a passkey works on localhost only: open this page on localhost', comment: null };
+  } catch (err) {
+    got = { why: errorMessage(err), comment: null };
+  }
+  // Cancelled, closed or asked anew meanwhile: the prompt keeps its words.
+  if (killing !== asked || !killDlg.open || killSave.hidden) return;
+  const { comment, why } = got;
+  const line = (...x: (Node | string)[]) => h('p', {}, ...x);
+  if (comment) {
+    const refs = comment.issues.map((i) =>
+      h('a', { href: i.url, target: '_blank', rel: 'noopener' }, i.ref),
+    );
+    const readers = comment.issues.flatMap(({ ref, public: open }) => {
+      if (open === null) return [line(`Can’t tell whether ${ref} is public.`)];
+      return open ? [line(`${ref} is public: its readers can’t open the link.`)] : [];
+    });
+    offerComment(
+      comment,
+      line(
+        'Save, comment and close also leaves this on ',
+        ...refs.flatMap((a, i) => (i ? [', ', a] : [a])),
+        ', or changes the one you left before:',
+      ),
+      h('blockquote', { class: 'kill-comment-text' }, commentShown(comment.text)),
+      ...readers,
+      line(
+        'Who can open the link: people with access to ',
+        h('code', { title: comment.store }, comment.store),
+      ),
+    );
+    killKeys.textContent = 'c/s/y/n';
+  } else offerComment(null, line(`No comment on its issues: ${why ?? 'unknown'}.`));
+  placeOver(killDlg, asked?.target);
 }
 /** A repo's lines in the close prompt with a store: what the other device won't get. */
 function leftBehind(r: RepoState): string[] {
@@ -4398,7 +4510,7 @@ function askClose(last: WindowInfo | null) {
 }
 /** The close prompt without a store: "Close session fe-27?", No and Yes, close. */
 function closeWords(s: string, lastLine: string | null) {
-  $('#kill-q')!.textContent = `Close session ${s}?`;
+  killQ.textContent = `Close session ${s}?`;
   // Closing deletes nothing: the server marks it closed, so it leaves the session list, takes no
   // more messages, and its `tw watch` hands Claude a `close` line and ends (the Monitor stops).
   fill(
@@ -4425,7 +4537,7 @@ async function closeStore(s: string, lastLine: string | null) {
   if (killing !== asked || !killDlg.open) return;
   if (view?.store) {
     const lines = view.repos.flatMap(leftBehind);
-    $('#kill-q')!.textContent = `Save session ${s} to the store?`;
+    killQ.textContent = `Save session ${s} to the store?`;
     fill(
       $(KILL_WHAT)!,
       lastLine,
@@ -4438,6 +4550,7 @@ async function closeStore(s: string, lastLine: string | null) {
     killMode('save');
     fill(killWarn, ...lines.map((x) => h('li', {}, x)));
     killWarn.hidden = !lines.length;
+    void closeComment(s);
   } else {
     closeWords(s, lastLine);
     fill(
@@ -4472,7 +4585,7 @@ function askKill(what: 'pane' | 'window' | 'session') {
   killButtons({ known: true, saving: false });
   if (session) askClose(last);
   else if (what === 'pane') {
-    $('#kill-q')!.textContent = `Kill pane ${p!.info.name}?`;
+    killQ.textContent = `Kill pane ${p!.info.name}?`;
     fill(
       $(KILL_WHAT)!,
       'Deletes ',
@@ -4488,7 +4601,7 @@ function askKill(what: 'pane' | 'window' | 'session') {
       .map((x) => x.info.name)
       .join(', ');
     const more = shown.length > KILL_NAMES ? ` and ${String(shown.length - KILL_NAMES)} more` : '';
-    $('#kill-q')!.textContent = `Kill window ${w!.n}: ${w!.name}?`;
+    killQ.textContent = `Kill window ${w!.n}: ${w!.name}?`;
     fill(
       $(KILL_WHAT)!,
       `Deletes it and its ${plural(shown.length, 'pane')}: ${names}${more}. ${back}`,
@@ -4549,12 +4662,37 @@ function saveRefused(err: unknown) {
   const text = /^not saved\b/.test(said) ? `N${said.slice(1)}` : `Not saved: ${said}`;
   killError(typeof run === 'string' ? `${text}. Its run ${run} is in the chat` : text, '.');
 }
-/** Yes or Save and close: the session closed (the next one shows), or the pane or window gone. */
-async function killNow(k: Killing, save: boolean) {
+/** This Mac's passkey signs the comment the prompt shows, for a close of `s`. */
+async function signClose(s: string, { text, store, issues }: NonNullable<typeof offered>) {
+  killStatus.textContent = WAITING_FOR_TOUCH_ID;
+  const shown = { text, store, issues: issues.map((i) => i.url) };
+  const options = await api.closeChallenge(s, shown);
+  const assertion = await signWithPasskey(options).catch((err: unknown) => {
+    throw new Error(webauthnError(err).replace(/\.$/, ''));
+  });
+  return { challenge: options.challenge, assertion };
+}
+/** Closed, and some issues got no comment: the prompt stays and names each with why. */
+function closedWithout(s: string, missing: { ref: string; why: string | null }[]) {
+  killMode('close');
+  killQ.textContent = `Session ${s} is saved and closed`;
+  killKeys.textContent = 'n';
+  killNo.textContent = 'Done';
+  killYes.hidden = true;
+  fill($(KILL_WHAT)!);
+  killError(missing.map((x) => `No comment on ${x.ref}: ${x.why ?? ''}`).join('. '), '.');
+}
+/** Yes or a save and close: the session closed (the next one shows), or the pane or window gone. */
+async function killNow(k: Killing, save: boolean, comment: typeof offered) {
   if (k.session) {
-    await api.close(k.session, save);
+    const signed = comment ? await signClose(k.session, comment) : undefined;
+    if (save)
+      killStatus.textContent = `Saving ${k.session} to the store… A save takes seconds to minutes; its card comes in the chat.`;
+    const { comments = [] } = await api.close(k.session, save, signed);
     state.sessions = state.sessions.filter((x) => x.id !== k.session);
-    killDlg.close();
+    const missing = comments.filter((x) => x.why !== null);
+    if (missing.length) closedWithout(k.session, missing);
+    else killDlg.close();
     // As tmux, the next session shows; with none left, the page says so (refreshSessions).
     const next = state.sessions[0];
     if (next) openSession(next.id, { history: 'push' });
@@ -4583,16 +4721,14 @@ function killRefused(k: Killing, save: boolean, err: unknown): boolean {
 $('#kill-form')!.addEventListener('submit', async (e) => {
   e.preventDefault();
   const k = killing;
-  const by = e.submitter === killSave ? killSave : killYes;
-  if (!k || by.disabled || killSaving) return;
-  const save = by === killSave && k.session !== undefined;
+  const by = [killSave, killPost].find((x) => x === e.submitter) ?? killYes;
+  if (!k || by.disabled || by.hidden || killSaving) return;
+  const save = by !== killYes && k.session !== undefined;
   killButtons({ known: true, saving: save });
   killYes.disabled = true;
-  if (save)
-    killStatus.textContent = `Saving ${k.session} to the store… A save takes seconds to minutes; its card comes in the chat.`;
   let again = false;
   try {
-    await killNow(k, save);
+    await killNow(k, save, by === killPost ? offered : null);
   } catch (err) {
     again = killRefused(k, save, err);
   } finally {
@@ -4618,6 +4754,9 @@ killDlg.addEventListener('keydown', (e) => {
   } else if (e.key === 's' && !killSave.hidden) {
     e.preventDefault();
     form.requestSubmit(killSave);
+  } else if (e.key === 'c' && !killPost.hidden) {
+    e.preventDefault();
+    form.requestSubmit(killPost);
   } else if (e.key === 'n') {
     e.preventDefault();
     killDlg.close();
