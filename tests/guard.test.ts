@@ -286,6 +286,14 @@ describe('redaction', () => {
     for (const [text, want] of cut) expect(redactFast(text)).toBe(want);
   });
 
+  test('a long text with no space in it is read in a moment, and an email beside one is still redacted', () => {
+    const long = 'x'.repeat(70_000);
+    const from = performance.now();
+    expect(redactFast(long)).toBe(long);
+    expect(performance.now() - from).toBeLessThan(1000);
+    expect(redactFast('x'.repeat(500) + ' crew@shop.id')).toEndWith(' [REDACTED:email]');
+  });
+
   test.each([
     ['phone', '087091173123'],
     ['nik', '3171011501990000'],

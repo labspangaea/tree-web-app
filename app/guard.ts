@@ -580,6 +580,9 @@ const PII_RULES: Rule[] = [
 function applyRules(text: string, rules: Rule[], counts: Record<string, number>): string {
   let out = text;
   for (const [kind, re, keep] of rules) {
+    // ponytail: on a long run without a space this rule takes the square of its length (70 KB: 7 s). Without
+    // an @ it finds nothing; with one somewhere it is still slow, until the rule starts from the @.
+    if (kind === 'email' && !out.includes('@')) continue;
     out = out.replace(re, (m: string, ...groups: unknown[]) => {
       const strings = groups.filter((g): g is string => typeof g === 'string');
       const kept = keep ? keep(m, ...strings) : null;
