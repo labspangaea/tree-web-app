@@ -148,6 +148,7 @@ import {
   pastTheProxy,
   type Material,
 } from '../shared/contract';
+import { closePlan, commentOn, planShown, planView, shownAs, type ClosePlan } from './closenote';
 import { configFile, jiraOf, readConfig, setConfig, type Config } from './config';
 import {
   MAX_IMAGE,
@@ -7348,7 +7349,10 @@ export const GET_READ = {
   ASK: 'ask',
   /** `/api/store`: the store setting. */
   STORE: 'store',
-  /** `/api/s/:s/store`: the store, and where the session's code stands, for the close prompt. */
+  /**
+   * What the close prompt shows: `/api/s/:s/store`, the store and where the session's code stands, and
+   * `/api/s/:s/close`, the comment it can leave on the issues.
+   */
   CODE: 'code',
 } as const;
 /**
@@ -8262,6 +8266,8 @@ const JOB_LEFT_MS = 10_000;
  * seconds: Bun allows at most 255.
  */
 const STORE_WAIT_S = 240;
+/** How long a challenge to comment at a close stays good (once, for its session and what it showed). */
+const CLOSE_CHALLENGE_MS = 120_000;
 /** How long a challenge to set the store stays good (once, for its URL). */
 const STORE_CHALLENGE_MS = 120_000;
 /** `/api/store/challenge`, in path segments. */
@@ -8439,7 +8445,19 @@ export interface TreeWebServer {
  *                                   is ✗, a `save` chat line {run, closed: false} and 502 {error,
  *                                   run} (the session stays open); else closed as without, the
  *                                   `close` line with `save: {run, level}`, the answer with
- *                                   `save: {run, url, commit, …}`
+ *                                   `save: {run, url, commit, …}`. With `comment: true,
+ *                                   challenge, assertion` too, the passkey's signature over a
+ *                                   challenge for what the prompt showed (400 when it doesn't
+ *                                   hold, before anything is saved), each issue gets a comment that
+ *                                   links the save, after the close: `comments: [{ref, url, why}]`,
+ *                                   `why` null or the reason it has none
+ *   GET  /api/s/:s/close            {comment: {text, store, issues: [{ref, url, public}]} | null,
+ *                                   why}: the comment a signed close would leave (`public` null
+ *                                   when the host doesn't say), or why none; the page only (403)
+ *   POST /api/s/:s/close/challenge {text, store, issues}   the options for the local page's
+ *                                   passkey, with a challenge for this session and what it showed
+ *                                   (`issues` by url; 2 min, used once); 409 when a close would
+ *                                   post something else now, or nothing
  *   GET  /api/s/:s/store            {store: url | null, repos: [{name, branch, ahead, dirty,
  *                                   missing?}]}: what the close prompt warns about (commits not
  *                                   pushed, changes not committed); `branch` is null on a detached
@@ -10138,6 +10156,84 @@ export function startServer(opts: {
     });
   };
 
+  /** Challenges to comment at a close: challenge → its session, the plan shown, and its expiry (ms). */
+  const closeChallenges = new Map<string, { s: string; plan: ClosePlan; until: number }>();
+  /** What a close of `s` would post now (`closePlan`); the 409 that says why it can't. */
+  const planNow = (s: string, caller: Caller): ClosePlan | string => {
+    try {
+      return closePlan(s, loadSession(root, s), {
+        store: readStore(root)?.url,
+        passkey: keyOf(caller) !== null,
+        hosts: readConfig(root).hosts,
+      });
+    } catch (err) {
+      return message(err);
+    }
+  };
+
+  /** GET close: `{comment, why}`, the comment the prompt can offer (`planView`), or why none. */
+  const closeView = async (s: string, caller: Caller) => {
+    const plan = planNow(s, caller);
+    return respond(
+      HTTP.OK,
+      typeof plan === 'string'
+        ? { why: plan, comment: null }
+        : { why: null, comment: await planView(plan) },
+    );
+  };
+
+  /**
+   * POST close/challenge {text, store, issues}: what the prompt showed → the options for
+   * `navigator.credentials.get`, a challenge for this session and that very plan (good once, for
+   * CLOSE_CHALLENGE_MS) and the local page's passkey only. 409 when it is not what a close would post
+   * now, or there is nothing to post.
+   */
+  const closeChallenge = async (req: Request, s: string, caller: Caller) => {
+    const body = await readBody(req);
+    if (body instanceof Response) return body;
+    const plan = planNow(s, caller);
+    if (typeof plan === 'string') return fail(HTTP.CONFLICT, plan);
+    const key = keyOf(caller);
+    if (!key) return fail(HTTP.CONFLICT, SET_UP_PASSKEY);
+    if (shownAs(body.text, body.store, body.issues) !== planShown(plan))
+      return fail(HTTP.CONFLICT, 'the comment is not the one shown any more: look at it again');
+    const now = Date.now();
+    for (const [c, made] of closeChallenges) if (made.until < now) closeChallenges.delete(c);
+    const challenge = newChallenge();
+    closeChallenges.set(challenge, { s, plan, until: now + CLOSE_CHALLENGE_MS });
+    return respond(HTTP.OK, signOptions(key, challenge));
+  };
+
+  /**
+   * The plan once `body` holds the local page's passkey's signature over a challenge `closeChallenge`
+   * made for session `s`, while a close would still post that plan; else the failure to answer.
+   */
+  const closeSigned = async (
+    body: Record<string, unknown>,
+    s: string,
+    caller: Caller,
+  ): Promise<ClosePlan | Response> => {
+    const key = keyOf(caller);
+    if (!key) return fail(HTTP.CONFLICT, SET_UP_PASSKEY);
+    const challenge = typeof body.challenge === 'string' ? body.challenge : '';
+    const made = closeChallenges.get(challenge);
+    closeChallenges.delete(challenge);
+    if (made?.s !== s || made.until < Date.now())
+      return fail(
+        HTTP.BAD_REQUEST,
+        'that challenge is unknown, expired or made for another session',
+      );
+    const plan = planNow(s, caller);
+    if (typeof plan === 'string' || planShown(plan) !== planShown(made.plan))
+      return fail(HTTP.BAD_REQUEST, 'the comment changed since it was signed: look at it again');
+    try {
+      await signedBy(key, body.assertion, challenge);
+      return made.plan;
+    } catch (err) {
+      return fail(HTTP.BAD_REQUEST, `the signature does not hold: ${message(err)}`);
+    }
+  };
+
   /** The sessions a close is under way in (a save first can take a while): a second one is 409. */
   const closing = new Set<string>();
 
@@ -10174,14 +10270,27 @@ export function startServer(opts: {
    * save, `save: {run, level}` (`success`, or `warning` when the guard held files), so the agent
    * learns it from the line its watch hands on. A ✗ save is a 502 with its reason and run, after
    * a `save` line (`saveBeforeClose`), and the session stays open. The save awaits git and the
-   * guard, so the server answers other requests meanwhile.
+   * guard, so the server answers other requests meanwhile. With `{save: true, comment: true,
+   * challenge, assertion}` the passkey signed a comment too (`closeSigned`, before anything else):
+   * once closed, each issue gets it (`commentOn`), and `comments` says which did not and why.
    */
-  const closePost = async (req: Request, s: string, session: Session, srv: Srv) => {
+  const closePost = async (
+    req: Request,
+    s: string,
+    { session, srv, caller }: { session: Session; srv: Srv; caller: Caller },
+  ) => {
     if (session.closed) return fail(HTTP.CONFLICT, `session ${s} is already closed`);
     const body = await readBody(req);
     if (body instanceof Response) return body;
     if (body.save !== undefined && typeof body.save !== 'boolean')
       return fail(HTTP.BAD_REQUEST, 'save is true or false');
+    if (body.comment !== undefined && typeof body.comment !== 'boolean')
+      return fail(HTTP.BAD_REQUEST, 'comment is true or false');
+    if (body.comment === true && body.save !== true)
+      return fail(HTTP.BAD_REQUEST, 'a comment links the save: save must be true');
+    const plan = body.comment === true ? await closeSigned(body, s, caller) : undefined;
+    if (plan instanceof Response) return plan;
+    const { hosts } = plan ? readConfig(root) : {}; // read now: nothing may fail once it is closed
     if (closing.has(s)) return fail(HTTP.CONFLICT, `session ${s} is being closed already`);
     if (body.save === true && !readStore(root))
       return fail(HTTP.CONFLICT, 'no store set: set one under Store (^B ?)');
@@ -10208,10 +10317,17 @@ export function startServer(opts: {
       if (!sent) return fail(HTTP.CONFLICT, `session ${s} is already closed`);
       syncWatches(); // its repos' watches end now, not at the next rescan
       const store = field(saved?.output, 'store');
+      if (plan) srv.timeout(req, STORE_WAIT_S); // the save may have taken most of it
+      const made = {
+        dir: String(field(saved?.output, 'dir')),
+        url: String(field(store, 'url')),
+        head: String(field(store, 'head')),
+      };
       return respond(HTTP.OK, {
         ok: true,
         ...sent,
         ...(saved && isObject(store) ? { save: { run: saved.id, ...store } } : {}),
+        ...(plan ? { comments: await commentOn(s, plan, made, hosts) } : {}),
       });
     } finally {
       closing.delete(s);
@@ -10705,6 +10821,7 @@ export function startServer(opts: {
             repos: await repoStates(session),
           }),
       ];
+    if (what === 'close' && n === 1) return [GET_READ.CODE, () => closeView(s, caller)];
     if (what === 'asks' && n === 2) return [GET_READ.ASK, () => askView(s, a, caller)];
     if (what === 'windows' && n === 1)
       return [
@@ -11246,7 +11363,9 @@ export function startServer(opts: {
     if (what === 'kill' && (n === 2 || n === WHAT_A_B))
       return gate(POST_ACTION.KILL, () => killPost(s, a, b));
     if (what === 'close' && n === 1)
-      return gate(POST_ACTION.CLOSE, () => closePost(req, s, session, srv));
+      return gate(POST_ACTION.CLOSE, () => closePost(req, s, { session, srv, caller }));
+    if (what === 'close' && n === 2 && a === 'challenge')
+      return gate(POST_ACTION.CLOSE, () => closeChallenge(req, s, caller));
     if (what === 'guard' && n === 1) return gate(POST_ACTION.GUARD, () => guardSet(req, s, caller));
     if (what === 'guard' && n === 2 && a === 'challenge')
       return gate(POST_ACTION.GUARD, () => guardChallenge(s, caller));
