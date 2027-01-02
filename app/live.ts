@@ -2,8 +2,9 @@
  * The line under every window: what the agent's hooks reported (`POST /api/live`), and which of five
  * states that is. Kept in memory alone, for the eyes only: nothing here is saved, and no agent reads
  * it. Reports come from processes of their own, so they arrive in any order, and some come twice.
- * The page takes `lineOf` from here, so this file imports only what a browser can have.
+ * The page and a paired phone take `lineOf` from here, so this file imports only what a browser can have.
  */
+import { field } from '../shared/narrow';
 import { MS_PER_MINUTE } from '../shared/wire';
 
 export const LINE = {
@@ -100,14 +101,11 @@ interface Conversation {
   end?: { how: Ended; at: number } | undefined;
 }
 
-/** What the page gets of a session's conversation. */
-export interface LiveView {
+/** What the line needs of a session's conversation: all that a paired phone gets of it. */
+export interface LiveLine {
   sign: number;
   /** A turn, a call or a background task is open. */
   open: boolean;
-  /** What runs and what ended last, the newest first. */
-  runs: { text: string; at: number }[];
-  ends: { text: string; from: number; at: number }[];
   /** How many calls and tasks run, and the newest of them. */
   count: number;
   text?: string;
@@ -117,6 +115,11 @@ export interface LiveView {
   /** What waits in the terminal. */
   asked?: { what: 'permission' | 'question'; at: number };
   end?: { how: string; at: number };
+}
+/** What the page gets: also what the line unfolds, what runs and what ended last, the newest first. */
+export interface LiveView extends LiveLine {
+  runs: { text: string; at: number }[];
+  ends: { text: string; from: number; at: number }[];
 }
 
 /** Claude's last answer of a turn, as the page's chat shows it; without `html` it is only in the terminal. */
@@ -297,6 +300,19 @@ const viewOf = (c: Conversation): LiveView => {
   };
 };
 
+/** `view` for a paired phone. Each field is named, so that a new one stays on the page. */
+export const lineFields = (view: LiveLine): LiveLine => {
+  const { sign, open, count, text, at, last, asked, end: ended } = view;
+  return {
+    ...{ sign, open, count },
+    ...(text !== undefined && { text }),
+    ...(at !== undefined && { at }),
+    ...(last !== undefined && { last }),
+    ...(asked && { asked }),
+    ...(ended && { end: ended }),
+  };
+};
+
 /** What the conversations report, each on the session it named last. */
 export function liveTracker() {
   const conversations = new Map<string, Conversation>();
@@ -362,7 +378,7 @@ export function liveTracker() {
 }
 
 export type LineState = (typeof LINE)[keyof typeof LINE];
-interface Line {
+export interface Line {
   state: LineState;
   text: string;
   /** Since when, for a clock that counts (ms). */
@@ -373,12 +389,49 @@ interface Line {
   count?: number;
 }
 
+/** A run record, as far as the line reads it. */
+interface StepRun {
+  id: string;
+  chain: string;
+  input?: unknown;
+  state?: string;
+  started?: string;
+  parent?: string;
+}
+/** The runs that are work on the project; the others (a tree drawn, a save) are cards in the chat. */
+export const WORK_CHAINS = new Set(['run', 'ladder', 'deploy']);
+/** A run's name: its step, or its chain. */
+export const runName = ({ chain, input }: StepRun): string => {
+  const step = field(input, 'step');
+  return (chain === 'run' && typeof step === 'string' && step) || chain;
+};
+/** The steps that go on now; of a ladder its rung. */
+export function runningWork<T extends StepRun>(runs: Iterable<T>): T[] {
+  const busy = [...runs].filter((r) => r.state === 'running' && WORK_CHAINS.has(r.chain));
+  return busy.filter((r) => !busy.some((x) => x.parent === r.id));
+}
+/** The steps of `runs` that go on, as the line names them, the newest last. */
+export const stepsOf = (runs: Iterable<StepRun>): { text: string; at: number }[] =>
+  runningWork(runs)
+    .sort((a, b) => (a.id < b.id ? -1 : 1))
+    .map((r) => ({ text: `step ${runName(r)}`, at: Date.parse(r.started ?? '') || Date.now() }));
+export interface LineRun {
+  text: string;
+  at: number;
+  count: number;
+}
+/** `steps` as `lineOf` takes them. */
+export const newestStep = (steps: { text: string; at: number }[]): LineRun | undefined => {
+  const last = steps.at(-1);
+  return last && { ...last, count: steps.length };
+};
+
 /**
  * What the line says: the first that fits. `bell`: what it counts; `run`: the newest step of `tw run`,
  * and how many go. The app takes a step that stopped reporting for lost, so one that goes is a sign.
  */
 export function lineOf(
-  o: { live: LiveView | null; bell: number; run?: { text: string; at: number; count: number } },
+  o: { live: LiveLine | null; bell: number; run?: LineRun | undefined },
   now: number,
 ): Line {
   const { live, bell, run } = o;

@@ -393,7 +393,14 @@ import {
   watchCommand,
   WATCHING_DIR,
 } from './watching';
-import { liveTracker, type LiveAnswer, type LiveReport } from './live';
+import {
+  lineFields,
+  liveTracker,
+  newestStep,
+  stepsOf,
+  type LiveAnswer,
+  type LiveReport,
+} from './live';
 import {
   findItem,
   PROGRESS_DROP,
@@ -7318,9 +7325,9 @@ export const GET_READ = {
   PHONE_JS: 'phone.js',
   /** `/health`: a device's carries `ok` alone. */
   HEALTH: 'health',
-  /** `/events`: a device's carries `ping` and the `fs` events of `BELL_PATH` only. */
+  /** `/events`: a device's carries `ping`, the `fs` events of `BELL_PATH` and each session's line only. */
   EVENTS: 'events',
-  /** `/api/sessions`: a device's carries each session's id and pending count only. */
+  /** `/api/sessions`: a device's carries each session's id, pending count and line only. */
   SESSIONS: 'sessions',
   /** `/api/phone`: the paired devices, as `tw devices`. */
   DEVICES: 'devices',
@@ -7405,7 +7412,7 @@ interface ReadTarget {
  * The one place that decides what a GET may read, by who sent it, as `MAY` does for a
  * POST. The local page reads everything. A paired
  * device reads only what its bell view (phone.ts) needs: the view and its script, `/health`,
- * `/events`, the sessions, what waits in one, an approval request and its own passkey's state,
+ * `/events`, the sessions with the line of each (the user's choice: with its sentence), what waits in one, an approval request and its own passkey's state,
  * and a session image only while an open approval's pinned copy shows it (`READ_WHEN`: the view
  * shows those copies, ❓7). Never a pane, a preview, the chat, runs, changes, commits, any other
  * image, the page's script or the device list. The agent part reads what its list names: the
@@ -8316,7 +8323,8 @@ export interface TreeWebServer {
  * with `device` too. Who may GET what is decided in one place too, `MAY_READ` (403 otherwise): the
  * page everything; a paired device only what its bell
  * needs: GET /, /phone.js, /health ({ok} alone), /events (`ping`, and only the `fs` events of
- * `BELL_PATH`; no `changes`), /api/sessions ([{id, pending}] alone), and under /api/s/:s
+ * `BELL_PATH`, and `live` without its lists and answers; no `changes`), /api/sessions ([{id, pending}]
+ * and the line), and under /api/s/:s
  * `pending`, `asks/:id` (with its pinned copies' HTML: the phone shows what the approval would
  * post), `passkey`, and `asset/:name` only while a pinned copy of an open approval there (pending,
  * not expired, the copy still as asked) shows that image, checked from the records on each
@@ -8330,13 +8338,14 @@ export interface TreeWebServer {
  *   GET  /health                    {ok, pid, root, port} (a device: {ok}; without access, see above)
  *   GET  /events?key=               SSE: `fs` {path, gone?}, `changes` (see `announce`), `repos` {s},
  *                                   (see `tellRepos`), `live` {s, live} (live.ts), `ping` {} every 5 s
- *                                   (a device: `ping` and `BELL_PATH`'s `fs`)
+ *                                   (a device: `ping`, `BELL_PATH`'s `fs`, and `live` {s, live?, run?}:
+ *                                   what `lineOf` needs, no more)
  *   GET  /api/sessions              [{id, ...session.json, chat: lines, entries: n, pending: n,
  *                                   last: ISO}]; `entries` counts the chat lines but Claude's acks;
  *                                   a repo whose folder is gone has `gone: true`; a closed session
  *                                   is left out; `unwatched` {text, paste} while no tw watch follows
  *                                   it (a device: [{id, pending, unwatched?: true,
- *                                   blocked?: {title, why}}])
+ *                                   blocked?: {title, why}, live?, run?}])
  *   GET  /api/phone                 Pair a phone: {host, lan, setup (the ports listening, or null),
  *                                   error?, pairing: {expires} | null (never the code), devices: as
  *                                   tw devices}; the page only (`MAY_READ`: a device 403)
@@ -8524,10 +8533,43 @@ export function startServer(opts: {
       }
     }
   };
-  /** An event to every stream but a paired device's, which hears only an `fs` of `BELL_PATH`. */
+  /**
+   * An event to every stream but a paired device's, which hears only an `fs` of `BELL_PATH` (and the
+   * line, by `tellPhones`).
+   */
   const emit = (event: 'fs' | 'changes' | 'repos' | 'live', data: object) => {
     const bell = event === 'fs' && BELL_PATH.test(String(field(data, 'path')));
     push(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`), bell);
+  };
+  /**
+   * What a paired device gets of session `s`'s line: what `lineOf` reads, with the newest step of
+   * `tw run` in place of the runs. Never what runs, what ended or Claude's answers.
+   */
+  const phoneLine = (s: string) => {
+    const view = liveNow.of(s);
+    const own = [...running].flatMap(([path, run]) =>
+      path.startsWith(`${s}/`) && isGoing(run) ? [run] : [],
+    );
+    const run = newestStep(stepsOf(own));
+    return { ...(view && { live: lineFields(view) }), ...(run && { run }) };
+  };
+  /** The line of `s` to the paired devices; one revoked a moment ago may still have its stream. */
+  const tellPhones = (s: string) => {
+    if (!deviceStreams.size) return;
+    const paired = new Set(loadDevices(root).map((d) => d.id));
+    const line = encoder.encode(`event: live\ndata: ${JSON.stringify({ s, ...phoneLine(s) })}\n\n`);
+    for (const [c, id] of deviceStreams)
+      if (paired.has(id))
+        try {
+          c.enqueue(line);
+        } catch {
+          deviceStreams.delete(c);
+        }
+  };
+  /** The line of `s` to everyone who sees it; `more` and the lists to the page alone. */
+  const tellLive = (s: string, more: { answers?: LiveAnswer[] } = {}) => {
+    emit('live', { s, live: liveNow.of(s), ...more });
+    tellPhones(s);
   };
   /** `git show` at a pinned sha never changes; "not there" is kept only when git said it. */
   const show: Show = (path, sha, file) => {
@@ -9093,7 +9135,10 @@ export function startServer(opts: {
     for (const path of [...changed, ...gone]) {
       const m = /^([a-z0-9-]+)\/session\.json$/.exec(path);
       if (m?.[1]) load(m[1]);
-      if (RUN_PATH.test(path)) track(path);
+      if (RUN_PATH.test(path)) {
+        track(path);
+        tellPhones(path.split('/')[0] ?? '');
+      }
     }
     // Phone mode's files are root files, which scanRoot leaves out: every rescan reads them.
     void syncPhone();
@@ -9105,6 +9150,7 @@ export function startServer(opts: {
       if (isGoing(run)) continue;
       running.delete(path);
       emit('fs', { path });
+      tellPhones(path.split('/')[0] ?? '');
     }
   };
   const rootWatcher = watchTree(root, (file) => {
@@ -9118,6 +9164,8 @@ export function startServer(opts: {
     }, FS_COALESCE_MS);
   });
   for (const s of sessionIds(root)) load(s);
+  // A step that goes on since before a restart.
+  for (const path of snapshot.keys()) if (RUN_PATH.test(path)) track(path);
   const poll = setInterval(() => {
     rescan();
     sweepRuns();
@@ -9313,7 +9361,7 @@ export function startServer(opts: {
     });
   /**
    * GET /api/sessions for a paired device: what its bell view reads, each open session's id and
-   * pending count, and whether nobody watches it; never its repos, steps, title or chat.
+   * pending count, whether nobody watches it, and its line; never its repos, steps, title or chat.
    */
   const bellSessions = () =>
     listSessions().map(({ id, pending, unwatched: alone, blocked: down }) => ({
@@ -9321,6 +9369,7 @@ export function startServer(opts: {
       pending,
       ...(alone ? { unwatched: true } : {}),
       ...(down ? { blocked: { title: down.title, why: down.why } } : {}),
+      ...phoneLine(id),
     }));
 
   /**
@@ -10841,6 +10890,7 @@ export function startServer(opts: {
       // It was shown as lost.
       track(path);
       emit('fs', { path });
+      tellPhones(s);
     });
     if (status !== HTTP.OK || !end) return respond(status, body);
     const over = end;
@@ -10920,7 +10970,7 @@ export function startServer(opts: {
     }
     if (!sessions.has(s)) return;
     liveNow.answer(s, kept);
-    emit('live', { s, live: liveNow.of(s), answers: liveNow.answersOf(s) });
+    tellLive(s, { answers: liveNow.answersOf(s) });
   };
   /** `live`: what the agent's hooks saw. Never saved, and never given to an agent. */
   const livePost = async (req: Request, caller: Caller): Promise<Response> => {
@@ -10945,7 +10995,7 @@ export function startServer(opts: {
       }
       if (told.event === 'session') changed = liveNow.bind(id, s, now);
       else liveNow.report(id, told, now);
-      for (const x of changed) emit('live', { s: x, live: liveNow.of(x) });
+      for (const x of changed) tellLive(x);
     });
     return respond(status, body);
   };

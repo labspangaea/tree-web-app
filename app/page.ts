@@ -5,6 +5,12 @@
  * narrow.ts plain checks; client.ts what this page and phone.ts, a paired phone's view, share).
  */
 import {
+  ago,
+  elapsed,
+  LINE_WORDS,
+  lineSays,
+  liveLineFields,
+  minutes,
   call,
   createPasskey,
   fill,
@@ -44,7 +50,17 @@ import {
   type PendingItem,
   type PendingList,
 } from './client';
-import { LINE, lineOf, type LineState, type LiveAnswer, type LiveView } from './live';
+import {
+  LINE,
+  lineOf,
+  newestStep,
+  runName,
+  runningWork,
+  stepsOf,
+  WORK_CHAINS,
+  type LiveAnswer,
+  type LiveView,
+} from './live';
 import { splitCommand } from './paste';
 import {
   arrayOf,
@@ -1262,23 +1278,11 @@ const isChangesList = isShape<ChangesList>({
 });
 const isReposEvent = isShape<{ s: string }>({ s: isString });
 const isLiveView = isShape<LiveView>({
-  sign: isNumber,
-  open: isBoolean,
+  ...liveLineFields,
   runs: arrayOf(isShape<LiveView['runs'][number]>({ text: isString, at: isNumber })),
   ends: arrayOf(
     isShape<LiveView['ends'][number]>({ text: isString, from: isNumber, at: isNumber }),
   ),
-  count: isNumber,
-  text: opt(isString),
-  at: opt(isNumber),
-  last: opt(isString),
-  asked: opt(
-    isShape<NonNullable<LiveView['asked']>>({
-      what: isKeyOf({ permission: true, question: true }),
-      at: isNumber,
-    }),
-  ),
-  end: opt(isShape<NonNullable<LiveView['end']>>({ how: isString, at: isNumber })),
 });
 const isLiveAnswers = arrayOf(
   isShape<LiveAnswer>({ at: isNumber, html: opt(isString), cut: opt(isLiteral(true)) }),
@@ -1358,15 +1362,6 @@ function clock(value: string | number | Date) {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
-function ago(iso: string) {
-  const d = new Date(iso);
-  const s = (Date.now() - d.getTime()) / MS_PER_SECOND;
-  if (Number.isNaN(s)) return '';
-  if (s < SECONDS_PER_MINUTE) return 'just now';
-  if (s < SECONDS_PER_HOUR) return `${Math.floor(s / SECONDS_PER_MINUTE)} min ago`;
-  if (s < SECONDS_PER_DAY) return `${Math.floor(s / SECONDS_PER_HOUR)} h ago`;
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-}
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const askMark = (q: string | null | undefined) => `❓${String(q ?? '').replace(/^q/, '')}`;
 function duration(ms: number | undefined) {
@@ -1417,18 +1412,6 @@ const runPane = (run: Run | null | undefined) => {
   return typeof p === 'string' ? p : null;
 };
 const runWindow = (run: Run | null | undefined) => runPane(run)?.split('/')[0] ?? null;
-/** `1:42` since an ISO time. */
-/** `1:42`. */
-const minutes = (s: number) =>
-  `${Math.floor(s / SECONDS_PER_MINUTE)}:${pad2(Math.floor(s % SECONDS_PER_MINUTE))}`;
-function elapsed(since: string | undefined) {
-  // No `since`: an Invalid Date, so NaN, and ''.
-  const s = Math.max(
-    0,
-    Math.floor((Date.now() - new Date(since ?? NaN).getTime()) / MS_PER_SECOND),
-  );
-  return Number.isNaN(s) ? '' : minutes(s);
-}
 /** `running · 1:42`, kept current by tickRunning() through `data-since`. */
 const runningText = (since: string | undefined) =>
   h('span', { class: 'running-t', 'data-since': since ?? '' }, `running · ${elapsed(since)}`);
@@ -3044,8 +3027,6 @@ function loadWindows() {
 
 const NOTHING_RAN = 'Nothing has run yet.';
 const RUNS_HERE = 'The log of each step shows here once it runs.';
-/** The runs that are work on the project; the others (a tree drawn, a save) are cards in the chat. */
-const WORK_CHAINS = new Set(['run', 'ladder', 'deploy']);
 const ITEM_GLYPH = { [PROGRESS.TODO]: '○', [PROGRESS.DOING]: '●', [PROGRESS.DONE]: '✓' };
 
 const doneOf = (items: ProgressItem[]) =>
@@ -3063,9 +3044,6 @@ function startedEl(iso: string) {
   const at = `${local}${offset < 0 ? '-' : '+'}${hhmm}`;
   return h('time', { datetime: at }, at);
 }
-
-/** A run's name: its step, or its chain. */
-const runName = (run: Run) => (run.chain === 'run' && run.input?.step) || run.chain;
 
 /** The last run of each step, of the ladders and of the deploys, the newest first. */
 function lastRuns(): Run[] {
@@ -3166,21 +3144,13 @@ function yoursLine(): Node {
   );
 }
 
-/** The steps that go on now; of a ladder its rung. */
-function runningWork(): Run[] {
-  const busy = [...state.runs.values()].filter(
-    (r) => r.state === 'running' && WORK_CHAINS.has(r.chain),
-  );
-  return busy.filter((r) => !busy.some((x) => x.parent === r.id));
-}
-
 /** Drawn again only when what it shows changes: the times tick by themselves. */
 function renderProgress() {
   const box = $('#progress')!;
   if (box.hidden) return;
   const items = windowInfo(PROGRESS_ID)?.items ?? [];
   const runs = lastRuns();
-  const running = runningWork();
+  const running = runningWork(state.runs.values());
   const yours = state.pending.items.filter(onYou).map(itemKey);
   const key = JSON.stringify([
     state.s,
@@ -6930,22 +6900,9 @@ const lineGo = $('#line-go')!;
 const lineFold = $<HTMLDetailsElement>('#line-fold')!;
 const lineToggle = $('summary', lineFold)!;
 const lineList = $('#line-list')!;
-const LINE_WORDS: Record<LineState, [string, string]> = {
-  [LINE.TERMINAL]: ['!', 'Terminal'],
-  [LINE.TURN]: ['!', 'Your turn'],
-  [LINE.SILENT]: ['?', 'Silent'],
-  [LINE.WORKING]: ['>', 'Working'],
-  [LINE.IDLE]: ['=', 'Idle'],
-};
-const stepsNow = () =>
-  runningWork().map((r) => ({
-    text: `step ${runName(r)}`,
-    at: Date.parse(r.started ?? '') || Date.now(),
-  }));
+const stepsNow = () => stepsOf(state.runs.values());
 const lineNow = () => {
-  const running = stepsNow();
-  const last = running.at(-1);
-  const run = last && { ...last, count: running.length };
+  const run = newestStep(stepsNow());
   return lineOf({ live: state.live ?? null, bell: state.pending.count, run }, Date.now());
 };
 /** What the line unfolds: drawn again only when it changes, and its clocks go on. */
@@ -6992,7 +6949,8 @@ function renderLineList(doing: string) {
 function renderLine() {
   const shown = !!current() && state.pending.loaded && state.live !== undefined;
   line.hidden = !current();
-  const { state: is, text, since, ago: ended, count } = lineNow();
+  const now = lineNow();
+  const { state: is, count } = now;
   const was = line.dataset.state;
   const focused = line.contains(document.activeElement);
   const put = (sel: string, value: string) => {
@@ -7001,17 +6959,15 @@ function renderLine() {
     el.hidden = !value;
   };
   line.dataset.state = shown ? is : '';
-  const [mark, word] = LINE_WORDS[is];
+  const { word, text, time } = lineSays(now);
   const turn = is === LINE.TURN;
-  const clockText = since === undefined ? '' : elapsed(new Date(since).toISOString());
   const doing = (windowInfo(PROGRESS_ID)?.items ?? []).find((x) => x.status === PROGRESS.DOING);
-  const said = ended === undefined ? text : `${text} ${ago(new Date(ended).toISOString())}`;
-  put('.line-word', shown ? `${mark} ${word.toUpperCase()}` : '');
+  put('.line-word', shown ? word : '');
   put('.line-step', shown && is === LINE.WORKING ? (doing?.item ?? '') : '');
   // The button stays the same one while the count changes, so it keeps the focus.
   put('#line-go', shown && turn ? text : '');
-  put('#line-text', shown && !turn ? said : '');
-  put('.line-time', shown && clockText && is === LINE.TERMINAL ? `${clockText} ago` : clockText);
+  put('#line-text', shown && !turn ? text : '');
+  put('.line-time', time);
   put('.line-more', shown && count ? plural(count, 'run') : '');
   $('#line-hint')!.hidden = !shown || !turn;
   lineFold.hidden = !shown || turn;
@@ -7021,8 +6977,9 @@ function renderLine() {
   if (focused && turn !== (was === LINE.TURN)) (turn ? lineGo : lineToggle).focus();
   // A change of state alone is read out, never the clock; the bell says itself what came in.
   if (!shown || !was || was === is) return;
-  const quiet = turn || (is === LINE.IDLE && ended === undefined);
-  const plain = is === LINE.WORKING ? word : `${word}: ${text}`;
+  const quiet = turn || (is === LINE.IDLE && now.ago === undefined);
+  const [, name] = LINE_WORDS[is];
+  const plain = is === LINE.WORKING ? name : `${name}: ${now.text}`;
   $('#line-live')!.textContent = quiet ? '' : plain;
 }
 function onLive(live: LiveView | null) {
