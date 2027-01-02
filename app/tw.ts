@@ -7604,6 +7604,11 @@ interface Talk {
   say: (line: string) => void;
   /** Throws once nobody waits for the job any more: `tw` was stopped. */
   wanted: () => void;
+  /**
+   * Before what can't be undone: done as soon as a request waits for the job. Between two of them nobody
+   * can tell a `tw` that was stopped from one about to ask again; it throws when none comes.
+   */
+  awaited: () => Promise<void>;
 }
 interface ActSpec {
   /** The most bytes its body may have. */
@@ -7792,8 +7797,8 @@ const SESSION_ACTS: Partial<Record<AgentAct, ActSpec>> = {
   [AGENT_ACT.FORGET]: act<{ job: string; redacted: boolean }>(
     SHORT_BODY,
     { job: JOB, redacted: Joi.boolean().required() },
-    async ({ root, s, profile, wanted }, { redacted }) => ({
-      gone: await forgetSession(root, s, profile, { redacted, wanted }),
+    async ({ root, s, profile, wanted, awaited }, { redacted }) => ({
+      gone: await forgetSession(root, s, profile, { redacted, wanted, awaited }),
     }),
   ),
 };
@@ -7863,8 +7868,8 @@ const PROFILE_ACTS: Partial<Record<AgentAct, ActSpec>> = {
       repos: Joi.object().pattern(NEEDED, FOLDER).required(),
       force: Joi.boolean().required(),
     },
-    ({ root, profile, say, wanted }, { job: _job, query, ...asked }) =>
-      resumeQuery(root, query, profile, { ...asked, say, wanted }),
+    ({ root, profile, say, wanted, awaited }, { job: _job, query, ...asked }) =>
+      resumeQuery(root, query, profile, { ...asked, say, wanted, awaited }),
   ),
   [AGENT_ACT.GUARD_SELFTEST]: act<{ job: string }>(
     SHORT_BODY,
@@ -8294,6 +8299,8 @@ const JOB_KEPT_MINUTES = 10;
 const JOB_KEPT_MS = JOB_KEPT_MINUTES * MS_PER_MINUTE;
 /** `tw` asks again at once when an answer says "not yet": after this long it is gone. */
 const JOB_LEFT_MS = 10_000;
+/** How often a job that may not go on alone looks whether one asks again. */
+const JOB_LOOK_MS = 20;
 /**
  * How long a page request may wait for a save (the guard, a pull and a push) or a store's clone, in
  * seconds: Bun allows at most 255.
@@ -8519,6 +8526,8 @@ export interface TreeWebServer {
 export function startServer(opts: {
   /** For tests: JOB_WAIT_MS. */
   jobWaitMs?: number;
+  /** For tests: JOB_LEFT_MS. */
+  jobLeftMs?: number;
   root: string;
   port: number;
   /**
@@ -10960,14 +10969,20 @@ export function startServer(opts: {
       job.more = Promise.withResolvers();
     };
     const wanted = () => {
-      if (!job.waiting && Date.now() - job.left > JOB_LEFT_MS)
+      if (!job.waiting && Date.now() - job.left > (opts.jobLeftMs ?? JOB_LEFT_MS))
         throw new Error('stopped: the tw that asked for it waits no longer');
+    };
+    const awaited = async () => {
+      while (!job.waiting) {
+        wanted();
+        await Bun.sleep(JOB_LOOK_MS);
+      }
     };
     const job: Job = {
       // Begun once the job is there for it to talk with.
       answer: agentAnswer(root, async () => {
         await Promise.resolve();
-        return work({ say, wanted });
+        return work({ say, wanted, awaited });
       }),
       said,
       more: Promise.withResolvers(),
@@ -12154,7 +12169,7 @@ const bytesIn = (dir: string): number =>
  * approval waits, the save failed (the failing step's note), a file differs from the remote's or the
  * guard held it (`heldInSave`), one is there only redacted (unless `redacted`: the user confirmed
  * it), or one is no part of a session. `wanted` throws at each of these looks once nobody waits
- * for the forget, so a `tw forget` that was stopped deletes nothing. `gone` lists what no save holds: raw worker logs, guard
+ * for the forget, and `awaited` before the folder goes, so a `tw forget` that was stopped deletes nothing. `gone` lists what no save holds: raw worker logs, guard
  * records. `tw resume` brings the session back.
  */
 export async function forgetSession(
@@ -12164,8 +12179,11 @@ export async function forgetSession(
   {
     redacted = false,
     wanted,
+    awaited,
     ...opts
-  }: Omit<SaveOptions, 'again'> & { redacted?: boolean; wanted?: (() => void) | undefined } = {},
+  }: Omit<SaveOptions, 'again'> & { redacted?: boolean } & Partial<
+      Pick<Talk, 'wanted' | 'awaited'>
+    > = {},
 ): Promise<Forgotten> {
   const stays = (why: string) => new Error(`${s} stays on this machine: ${why}`);
   const mayGo = () => {
@@ -12212,6 +12230,7 @@ export async function forgetSession(
       throw stays(
         `the store has only a redacted copy of ${only.redacted.join(', ')}, and tw resume brings that one back: when the user says that is fine, tw forget ${s} --redacted`,
       );
+    await awaited?.();
     await uncheckSession(root, s, opts.git);
     const dir = join(root, s);
     // The last look and the rename under the session's lock: no other tw writes in between. What a

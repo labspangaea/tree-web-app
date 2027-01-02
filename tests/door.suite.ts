@@ -69,7 +69,7 @@ type Path = `/${string}`;
 type Ask = (path: Path, body?: object) => Promise<unknown>;
 
 /** One signed request; the app's answer must be signed too. */
-async function askOnce({ root, port, contract = CONTRACT }: App, path: Path, body?: object) {
+export async function askOnce({ root, port, contract = CONTRACT }: App, path: Path, body?: object) {
   const key = readAgentKey(root) ?? '';
   const sent = body instanceof Uint8Array ? body : body && JSON.stringify(body);
   const { href, pathname, search } = new URL(`http://127.0.0.1:${String(port)}${path}`);
