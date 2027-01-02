@@ -118,6 +118,8 @@ describe('Claude’s last answer of a turn, for the page’s chat', () => {
     await tell({ event: 'stop', turn: 'd2', tasks: [], answer: ' \n' });
     await tell({ event: 'stop', turn: 'd3', tasks: [], answer: '' });
     await turn('the next one');
+    // The guard reads each one first: what `turn` saw come may be the one told twice.
+    await until(async () => (await answers())?.at(-1)?.html?.includes('the next one'));
     expect((await answers())?.length).toBe(before + 2);
   });
 
