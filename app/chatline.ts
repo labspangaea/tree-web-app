@@ -16,7 +16,17 @@
 import Joi from '../shared/vendor/joi';
 import { LEVEL } from './chain';
 import { field, isObject, isOneOf } from '../shared/narrow';
-import { ACK, ANSWER, CHAT_KIND, FROM, GUARD_MODE, MSG_ID, RUN_ID, SOURCE } from '../shared/wire';
+import {
+  ACK,
+  ANSWER,
+  CHAT_KIND,
+  FROM,
+  GUARD_MODE,
+  MSG_ID,
+  REQUEST_NEWS,
+  RUN_ID,
+  SOURCE,
+} from '../shared/wire';
 
 /** A chat line's time, as `new Date().toISOString()` writes it. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -33,6 +43,8 @@ const TREE_PANE = new RegExp(`^${ONE_WORD}/${ONE_WORD}\\.tree\\.json$`);
 /** A ❓'s id, and an option's as trees letter them (`a`, `b`, `c2`); an option named in words is judged. */
 const QUESTION = /^q[1-9]\d{0,2}$/;
 const OPTION = /^[a-z]\d?$/;
+/** A commit's id, short or full. */
+const COMMIT = /^[0-9a-f]{7,64}$/;
 /** The most held texts a marker can number (its `n`). */
 const MAX_HELD = 99_999;
 
@@ -99,6 +111,15 @@ const LINES: ReadonlyMap<string, Joi.ObjectSchema> = new Map([
   line(FROM.CHAIN, CHAT_KIND.MERGED, {
     repo: like(/^[a-z]{1,10}$/).required(),
     n: Joi.number().integer().min(1).required(),
+    commit: like(COMMIT),
+    ...MESSAGE,
+  }),
+  // With a `check` (its name is the host's text) it goes to the judge.
+  line(FROM.CHAIN, CHAT_KIND.REQUEST, {
+    repo: like(/^[a-z]{1,10}$/).required(),
+    n: Joi.number().integer().min(1).required(),
+    state: Joi.valid(...Object.values(REQUEST_NEWS)).required(),
+    commit: like(COMMIT),
     ...MESSAGE,
   }),
   line(FROM.CLAUDE, CHAT_KIND.ACK, {
